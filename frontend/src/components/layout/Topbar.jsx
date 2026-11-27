@@ -117,6 +117,10 @@ export function Topbar({ onOpenMobile }) {
   }, [campaigns, drafts, followups, jobNotifications, settings]);
 
   useEffect(() => {
+    setNotificationsSeen(false);
+  }, [alerts.length, jobUnreadCount]);
+
+  useEffect(() => {
     const handleKey = (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();

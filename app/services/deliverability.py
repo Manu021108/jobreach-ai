@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_, or_, case
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -222,10 +222,10 @@ class DeliverabilityService:
                 # Update domain reputation
                 self._update_domain_reputation(event.sender_domain, bounce_type)
 
-                # If hard bounce, mark contact as bounced
+                # If hard bounce, mark contact as bounced (owner-scoped)
                 if bounce_type == "hard" and event.contact_id:
                     contact = db.get(Contact, event.contact_id)
-                    if contact:
+                    if contact and (event.user_id is None or contact.owner_id == event.user_id):
                         contact.status = "BOUNCED"
                         db.commit()
 
@@ -379,7 +379,10 @@ class DeliverabilityService:
         days: int = 30,
     ) -> dict:
         """Get deliverability statistics for a user."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        days = max(1, min(int(days), 365))
+        today = datetime.now(timezone.utc).date()
+        start_date = today - timedelta(days=days - 1)
+        cutoff = datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc)
 
         with SessionLocal() as db:
             events = db.scalars(
@@ -404,11 +407,31 @@ class DeliverabilityService:
             "open_rate": 0.0,
             "click_rate": 0.0,
             "complaint_rate": 0.0,
+            "series": [],
         }
 
+        daily = {}
+        for offset in range(days):
+            day = (start_date + timedelta(days=offset)).isoformat()
+            daily[day] = {
+                "date": day, "sent": 0, "delivered": 0, "bounced": 0,
+                "blocked": 0, "opened": 0, "clicked": 0,
+                "complained": 0, "unsubscribed": 0,
+            }
+
         for event in events:
-            if event.event_type == "sent":
+            day = event.occurred_at.date().isoformat()
+            row = daily.get(day)
+            if event.email_draft_id:
                 stats["total_sent"] += 1
+                if row is not None:
+                    row["sent"] += 1
+            if row is not None:
+                if event.event_type != "sent" or not event.email_draft_id:
+                    row[event.event_type if event.event_type in row else "sent"] += 1
+            if event.event_type == "sent":
+                if not event.email_draft_id:
+                    stats["total_sent"] += 1
             elif event.event_type == "delivered":
                 stats["delivered"] += 1
             elif event.event_type == "bounced":
@@ -438,42 +461,77 @@ class DeliverabilityService:
             stats["open_rate"] = stats["opened"] / delivered
             stats["click_rate"] = stats["clicked"] / delivered
 
+        stats["sent"] = stats["total_sent"]
+        stats["series"] = list(daily.values())
+
         return stats
 
     def get_domain_reputations(self, user_id: int | None = None, limit: int = 50) -> list[dict]:
-        """Get domain reputations for a user or all."""
+        """Return domain reputation derived only from the requesting user's events."""
+        limit = max(1, min(int(limit), 100))
         with SessionLocal() as db:
-            query = select(DomainReputation)
-            if user_id:
-                # Filter domains used by this user
-                user_domains = db.scalars(
-                    select(EmailTrackingEvent.sender_domain).where(
-                        EmailTrackingEvent.user_id == user_id
-                    ).distinct()
-                ).all()
-                if user_domains:
-                    query = query.where(DomainReputation.domain.in_(user_domains))
-
-            reps = db.scalars(
-                query.order_by(DomainReputation.reputation_score.asc()).limit(limit)
+            if user_id is None:
+                # Do not expose shared/global reputation rows through this service.
+                return []
+            sent = func.sum(case((EmailTrackingEvent.event_type == "sent", 1), else_=0))
+            delivered = func.sum(case((EmailTrackingEvent.event_type == "delivered", 1), else_=0))
+            bounced = func.sum(case((EmailTrackingEvent.event_type == "bounced", 1), else_=0))
+            complained = func.sum(case((EmailTrackingEvent.event_type == "complained", 1), else_=0))
+            opened = func.sum(case((EmailTrackingEvent.event_type == "opened", 1), else_=0))
+            clicked = func.sum(case((EmailTrackingEvent.event_type == "clicked", 1), else_=0))
+            rows = db.execute(
+                select(
+                    EmailTrackingEvent.sender_domain,
+                    sent.label("total_sent"),
+                    delivered.label("total_delivered"),
+                    bounced.label("total_bounced"),
+                    complained.label("total_complained"),
+                    opened.label("total_opened"),
+                    clicked.label("total_clicked"),
+                    func.max(EmailTrackingEvent.occurred_at).label("last_checked"),
+                )
+                .where(
+                    EmailTrackingEvent.user_id == int(user_id),
+                    EmailTrackingEvent.sender_domain != "",
+                )
+                .group_by(EmailTrackingEvent.sender_domain)
+                .limit(limit)
             ).all()
 
-        return [
-            {
-                "domain": r.domain,
-                "reputation_score": round(r.reputation_score, 3),
-                "spam_complaint_rate": round(r.spam_complaint_rate, 4),
-                "bounce_rate": round(r.bounce_rate, 4),
-                "open_rate": round(r.open_rate, 4),
-                "click_rate": round(r.click_rate, 4),
-                "total_sent": r.total_sent,
-                "total_delivered": r.total_delivered,
-                "total_bounced": r.total_bounced,
-                "total_complained": r.total_complained,
-                "last_checked": r.last_checked_at.isoformat() if r.last_checked_at else None,
-            }
-            for r in reps
-        ]
+        results = []
+        for row in rows:
+            total_sent = int(row.total_sent or 0)
+            total_delivered = int(row.total_delivered or 0)
+            total_bounced = int(row.total_bounced or 0)
+            total_complained = int(row.total_complained or 0)
+            total_opened = int(row.total_opened or 0)
+            total_clicked = int(row.total_clicked or 0)
+            bounce_rate = total_bounced / total_sent if total_sent else 0.0
+            complaint_rate = total_complained / total_sent if total_sent else 0.0
+            open_rate = total_opened / total_delivered if total_delivered else 0.0
+            click_rate = total_clicked / total_delivered if total_delivered else 0.0
+            has_outcome_events = total_delivered + total_bounced + total_complained > 0
+            score = 1.0 - bounce_rate * 0.4 - complaint_rate * 0.4
+            if open_rate > 0.2:
+                score += 0.1
+            if click_rate > 0.05:
+                score += 0.1
+            results.append({
+                "domain": row.sender_domain,
+                "reputation_score": round(max(-1.0, min(1.0, score)), 3) if has_outcome_events else None,
+                "spam_complaint_rate": round(complaint_rate, 4),
+                "bounce_rate": round(bounce_rate, 4),
+                "open_rate": round(open_rate, 4),
+                "click_rate": round(click_rate, 4),
+                "total_sent": total_sent,
+                "total_delivered": total_delivered,
+                "total_bounced": total_bounced,
+                "total_complained": total_complained,
+                "total_opened": total_opened,
+                "total_clicked": total_clicked,
+                "last_checked": row.last_checked.isoformat() if row.last_checked else None,
+            })
+        return sorted(results, key=lambda item: item["reputation_score"] if item["reputation_score"] is not None else -2)[:limit]
 
     def generate_tracking_pixel(self, tracking_id: str) -> str:
         """Generate tracking pixel HTML for email."""
@@ -481,7 +539,8 @@ class DeliverabilityService:
 
     def generate_tracking_link(self, tracking_id: str, destination_url: str) -> str:
         """Generate tracking link for click tracking."""
-        return f"{settings.frontend_url.rstrip('/')}/api/track/click/{tracking_id}?url={destination_url}"
+        from urllib.parse import quote
+        return f"{settings.frontend_url.rstrip('/')}/api/track/click/{tracking_id}?url={quote(destination_url, safe='')}"
 
     def process_inbound_webhook(
         self,

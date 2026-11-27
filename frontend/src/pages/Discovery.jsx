@@ -110,6 +110,8 @@ export function Discovery() {
   const [detail, setDetail] = useState(null);
   const [matchingId, setMatchingId] = useState(null);
   const [draftingId, setDraftingId] = useState(null);
+  const [contactJob, setContactJob] = useState(null);
+  const [contactForm, setContactForm] = useState({ email: "", hr_name: "", role: "" });
   const [alertOpen, setAlertOpen] = useState(false);
   const [alertForm, setAlertForm] = useState({ name: "" });
   const [runningAlert, setRunningAlert] = useState(null);
@@ -289,7 +291,8 @@ export function Discovery() {
 
   const handleDraft = async (job) => {
     if (!job.contact_id) {
-      notify("Create a contact for this company before generating an outreach draft.", "error");
+      setContactJob(job);
+      setContactForm({ email: "", hr_name: "", role: job.title || "Relevant Opportunities" });
       return;
     }
     setDraftingId(job.id);
@@ -298,6 +301,34 @@ export function Discovery() {
       await refresh();
       notify("AI draft created. Review it before approval.");
       navigate(`/studio?contact=${job.contact_id}&draft=${result.id}`);
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setDraftingId(null);
+    }
+  };
+
+  const createContactAndDraft = async () => {
+    if (!contactJob || !contactForm.email.trim()) return;
+    setDraftingId(contactJob.id);
+    try {
+      const contact = await post("/contacts", {
+        company_name: contactJob.company_name,
+        email: contactForm.email.trim(),
+        hr_name: contactForm.hr_name.trim() || "Hiring Team",
+        role: contactForm.role.trim() || contactJob.title,
+        job_url: contactJob.url || "",
+        source_url: contactJob.url || "",
+        location: contactJob.location || "",
+      });
+      await api(`/jobs/${contactJob.id}/contact`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contact_id: contact.id }) });
+      setData((current) => ({ ...current, jobs: current.jobs.map((item) => item.id === contactJob.id ? { ...item, contact_id: contact.id } : item) }));
+      setDetail((current) => current?.id === contactJob.id ? { ...current, contact_id: contact.id } : current);
+      setContactJob(null);
+      const result = await post(`/jobs/${contactJob.id}/generate`, {});
+      await refresh();
+      notify("Contact saved and draft created. Review it before approval.");
+      navigate(`/studio?contact=${contact.id}&draft=${result.id}`);
     } catch (error) {
       notify(error.message, "error");
     } finally {
@@ -495,6 +526,14 @@ export function Discovery() {
         </GlassCard>
       )}
 
+      <Modal open={Boolean(contactJob)} onClose={() => setContactJob(null)} title={`Add a contact at ${contactJob?.company_name || "this company"}`} description="Enter a real hiring or recruiting email. JobReach will not guess a recipient address." footer={<><Button variant="ghost" onClick={() => setContactJob(null)}>Cancel</Button><Button loading={draftingId === contactJob?.id} disabled={!contactForm.email.trim()} onClick={createContactAndDraft}>Save contact & create draft</Button></>}>
+        <div className="form-grid">
+          <label className="field full"><span>Work email</span><input type="email" required value={contactForm.email} onChange={(event) => setContactForm((current) => ({ ...current, email: event.target.value }))} placeholder="name@company.com" /></label>
+          <label className="field"><span>Hiring contact name</span><input value={contactForm.hr_name} onChange={(event) => setContactForm((current) => ({ ...current, hr_name: event.target.value }))} placeholder="Hiring team" /></label>
+          <label className="field"><span>Role</span><input value={contactForm.role} onChange={(event) => setContactForm((current) => ({ ...current, role: event.target.value }))} /></label>
+        </div>
+      </Modal>
+
       <Modal
         open={alertOpen}
         onClose={() => setAlertOpen(false)}
@@ -538,7 +577,7 @@ export function Discovery() {
           <>
             <Button variant="ghost" onClick={() => setDetail(null)}>Close</Button>
             <Button variant="secondary" icon={Target} loading={matchingId === detail?.id} onClick={() => handleMatch(detail)}>Run match</Button>
-            {detail?.contact_id ? <Button icon={Sparkles} loading={draftingId === detail?.id} onClick={() => handleDraft(detail)}>Create draft</Button> : null}
+            <Button icon={Sparkles} loading={draftingId === detail?.id} onClick={() => handleDraft(detail)}>Create draft</Button>
           </>
         )}
       >

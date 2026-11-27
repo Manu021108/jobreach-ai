@@ -267,7 +267,7 @@ async def discover_jobs(contact):
                 # Verify jobs concurrently
                 if hrefs:
                     tasks = [
-                        _verify_job_async(href, contact.company_name, "careers_page", careers_url)
+                        asyncio.to_thread(verify_job, href, contact.company_name, "careers_page", careers_url)
                         for href in hrefs
                     ]
                     results = await asyncio.gather(*tasks, return_exceptions=True)

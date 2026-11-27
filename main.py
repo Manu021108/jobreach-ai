@@ -6,7 +6,7 @@ import secrets
 import tempfile
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.staticfiles import StaticFiles
 
 from app.config import settings
-from app.db.models import Contact, OutreachEvent, User
+from app.db.models import Campaign, Contact, EmailDraft, EmailTrackingEvent, OutreachEvent, User
 from app.db.session import SessionLocal, init_db
 from app.services import audit as audit_service
 from app.services import auth as auth_service
@@ -70,6 +70,7 @@ from app.services.outreach import (
     lookup_contacts,
     mark_sent,
     record_failed,
+    recent_contacts,
     save_draft,
     save_jobs,
     sent_today_count,
@@ -94,14 +95,15 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         if request.method in CSRF_SAFE_METHODS:
             return await call_next(request)
 
-        # Skip CSRF for auth endpoints on initial request (no cookie yet)
         path = request.url.path
+
+        # Public POST endpoints that must not require CSRF (signed/verified separately)
+        if path in {"/api/billing/webhook", "/api/unsubscribe"}:
+            return await call_next(request)
+
+        # Skip CSRF for auth endpoints and job discovery on initial request (no cookie yet)
         if path.startswith("/api/auth/"):
-            # For login/register, just set the cookie and proceed
-            if path in ["/api/auth/login", "/api/auth/register"]:
-                # Ensure cookies are set by the response
-                return await call_next(request)
-            # For other auth endpoints, proceed without CSRF check if no cookie
+            # For auth endpoints, proceed without CSRF check if no cookie
             csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME)
             if not csrf_cookie:
                 return await call_next(request)
@@ -129,7 +131,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="JobReach AI", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 # Rate Limiter
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=get_remote_address, storage_uri=settings.rate_limit_storage_uri)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
@@ -175,6 +177,10 @@ class ContactCreateInput(BaseModel):
     location: str = Field(default="", max_length=200)
     notes: str = Field(default="", max_length=20_000)
     website: str = Field(default="", max_length=500)
+
+
+class JobContactInput(BaseModel):
+    contact_id: int
 
 
 class GenerateInput(BaseModel):
@@ -442,7 +448,7 @@ def _send_block_reason(draft, confirmation, sent_today, sent_this_run, last_sent
     if draft.status != "APPROVED":
         return "Only approved drafts can be sent."
     if draft.contact.opted_out or draft.contact.status in {
-        "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED",
+        "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED", "BOUNCED",
     }:
         return "This contact is no longer eligible for outreach."
     if draft.contact.status == "SENT" and not is_followup:
@@ -460,7 +466,12 @@ def _send_block_reason(draft, confirmation, sent_today, sent_this_run, last_sent
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    try:
+        with SessionLocal() as db:
+            db.execute(select(1))
+    except Exception:
+        return JSONResponse(status_code=503, content={"ok": False, "database": "unavailable"})
+    return {"ok": True, "database": "ok"}
 
 
 @app.post("/api/auth/register")
@@ -717,12 +728,14 @@ def all_jobs(
 
 
 @app.post("/api/jobs/discover")
-def discover_jobs_globally(
+@limiter.limit("5/minute")
+async def discover_jobs_globally(
+    request: Request,
     payload: JobDiscoveryInput | None = None,
     user: User = Depends(get_current_user),
 ):
     values = payload.model_dump() if payload else {}
-    return job_discovery_engine.discover_for_owner(user.id, values)
+    return await job_discovery_engine.discover_for_owner(user.id, values)
 
 
 @app.get("/api/companies/template")
@@ -816,6 +829,25 @@ def score_job(job_id: int, user: User = Depends(get_current_user)):
     return {"job": _job_dict(get_job(job_id, user.id)), **result}
 
 
+@app.put("/api/jobs/{job_id}/contact")
+def attach_job_contact(job_id: int, payload: JobContactInput, user: User = Depends(get_current_user)):
+    job = get_job(job_id, user.id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    with SessionLocal() as db:
+        contact = db.get(Contact, payload.contact_id)
+        if not contact or contact.owner_id != user.id:
+            raise HTTPException(status_code=404, detail="Contact not found.")
+        if contact.company_name.strip().casefold() != job.company_name.strip().casefold():
+            raise HTTPException(status_code=400, detail="Choose a contact for this job's company.")
+        db_job = db.get(type(job), job_id)
+        if not db_job or db_job.owner_id != user.id:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        db_job.contact_id = contact.id
+        db.commit()
+    return {"job": _job_dict(get_job(job_id, user.id))}
+
+
 @app.post("/api/jobs/{job_id}/generate")
 def generate_job_draft(job_id: int, user: User = Depends(get_current_user)):
     job = get_job(job_id, user.id)
@@ -827,7 +859,7 @@ def generate_job_draft(job_id: int, user: User = Depends(get_current_user)):
         contact = db.get(Contact, job.contact_id)
     if not contact or contact.owner_id != user.id:
         raise HTTPException(status_code=404, detail="Contact not found.")
-    if contact.opted_out or contact.status in {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED"}:
+    if contact.opted_out or contact.status in {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED", "BOUNCED"}:
         raise HTTPException(status_code=409, detail="This contact is not eligible for a new draft.")
     profile = profile_service.ai_profile(user.id)
     match = match_job(job, profile)
@@ -881,7 +913,8 @@ def delete_job_alert(alert_id: int, user: User = Depends(get_current_user)):
 
 
 @app.post("/api/job-alerts/{alert_id}/run")
-def run_job_alert(alert_id: int, user: User = Depends(get_current_user)):
+@limiter.limit("5/minute")
+def run_job_alert(request: Request, alert_id: int, user: User = Depends(get_current_user)):
     result = job_alerts.run_alert(user.id, alert_id)
     if not result:
         raise HTTPException(status_code=404, detail="Job alert not found.")
@@ -972,7 +1005,7 @@ def generate_draft(contact_id: int, payload: GenerateInput, user: User = Depends
         contact = db.get(Contact, contact_id)
         if not contact or contact.owner_id != user.id:
             raise HTTPException(status_code=404, detail="Contact not found.")
-        if contact.opted_out or contact.status in {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED"}:
+        if contact.opted_out or contact.status in {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED", "BOUNCED"}:
             raise HTTPException(status_code=409, detail="This contact is not eligible for a new draft.")
         contact.company_context = payload.company_context
         db.commit()
@@ -1077,6 +1110,18 @@ def send_draft(draft_id: int, confirmation: SendConfirmation, user: User = Depen
             ) from exc
         finally:
             resume.unlink(missing_ok=True)
+        try:
+            deliverability_service.record_send(
+                email_draft_id=draft.id,
+                contact_id=draft.contact_id,
+                campaign_id=None,
+                user_id=user.id,
+                recipient_email=draft.contact.email,
+                sender_domain=(gmail_tokens.connection_status(user.id).get("email") or "").split("@")[-1].lower(),
+                smtp_response=str(response),
+            )
+        except Exception:
+            pass
         try:
             mark_sent(draft.id, response.get("id", ""), response.get("threadId", ""), owner_id=user.id)
             campaign_service.finalize_send(draft.id, user.id, now=now)
@@ -1220,7 +1265,7 @@ def get_profile(user: User = Depends(get_current_user)):
 
 @app.put("/api/profile")
 def update_profile(payload: ProfileInput, user: User = Depends(get_current_user)):
-    profile_service.save_profile(user.id, payload.model_dump())
+    profile_service.save_profile(user.id, payload.model_dump(exclude_unset=True))
     refreshed = auth_service.get_user(user.id)
     return {
         **profile_service.profile_dict(user.id),
@@ -1479,7 +1524,7 @@ def llm_status(user: User = Depends(get_current_user)):
 def similar_jobs(job_id: int, limit: int = 10, user: User = Depends(get_current_user)):
     """Find jobs similar to a given job using semantic embeddings."""
     matcher = get_semantic_matcher()
-    results = matcher.find_similar_jobs(job_id, limit)
+    results = matcher.find_similar_jobs(job_id, limit, owner_id=user.id)
     return {"similar_jobs": results}
 
 
@@ -1492,12 +1537,11 @@ def semantic_match_jobs(limit: int = 50, min_similarity: float = 0.3, user: User
 
 
 @app.post("/api/admin/rebuild-embeddings")
-def rebuild_embeddings(user: User = Depends(get_current_user)):
-    """Rebuild all job embeddings (admin only)."""
-    if not user.is_verified:
-        raise HTTPException(status_code=403, detail="Admin access required")
+@limiter.limit("1/hour")
+def rebuild_embeddings(request: Request, user: User = Depends(get_current_user)):
+    """Rebuild this user's job and resume embeddings."""
     matcher = get_semantic_matcher()
-    result = matcher.rebuild_all_embeddings()
+    result = matcher.rebuild_all_embeddings(owner_id=user.id)
     return result
 
 
@@ -1552,14 +1596,28 @@ def record_send(
     user: User = Depends(get_current_user),
 ):
     """Record an email send for tracking."""
+    # Verify ownership of draft and contact
+    with SessionLocal() as db:
+        draft = db.get(EmailDraft, int(draft_id))
+        contact = db.get(Contact, int(contact_id))
+        if not draft or draft.owner_id != user.id:
+            raise HTTPException(status_code=403, detail="Draft not found or not owned by you.")
+        if not contact or contact.owner_id != user.id:
+            raise HTTPException(status_code=403, detail="Contact not found or not owned by you.")
+        if draft.contact_id != contact.id or recipient_email.strip().lower() != contact.email.lower():
+            raise HTTPException(status_code=400, detail="Tracking details must match the draft recipient.")
+        if campaign_id is not None:
+            campaign = db.get(Campaign, int(campaign_id))
+            if not campaign or campaign.user_id != user.id:
+                raise HTTPException(status_code=403, detail="Campaign not found or not owned by you.")
     service = get_deliverability_service()
     event = service.record_send(
         email_draft_id=draft_id,
         contact_id=contact_id,
         campaign_id=campaign_id,
         user_id=user.id,
-        recipient_email=recipient_email,
-        sender_domain=sender_domain,
+        recipient_email=contact.email,
+        sender_domain=(gmail_tokens.connection_status(user.id).get("email") or "").split("@")[-1].lower(),
         smtp_response=smtp_response,
     )
     return {"tracking_id": event.event_id}
@@ -1573,6 +1631,13 @@ def record_bounce(
     user: User = Depends(get_current_user),
 ):
     """Record a bounce."""
+    # Verify ownership of the tracking event
+    with SessionLocal() as db:
+        event = db.scalar(
+            select(EmailTrackingEvent).where(EmailTrackingEvent.event_id == tracking_id)
+        )
+        if not event or event.user_id != user.id:
+            raise HTTPException(status_code=403, detail="Tracking event not found or not owned by you.")
     service = get_deliverability_service()
     event = service.record_bounce(tracking_id, smtp_response, bounce_reason)
     if not event:
@@ -1598,6 +1663,9 @@ async def track_open(tracking_id: str, request: Request):
 @app.get("/api/track/click/{tracking_id}")
 async def track_click(tracking_id: str, url: str, request: Request):
     """Track click and redirect to destination URL."""
+    destination = urlsplit(url)
+    if destination.scheme not in {"http", "https"} or not destination.netloc or destination.username or destination.password:
+        raise HTTPException(status_code=400, detail="A valid http(s) destination URL is required.")
     service = get_deliverability_service()
     service.record_click(
         tracking_id=tracking_id,

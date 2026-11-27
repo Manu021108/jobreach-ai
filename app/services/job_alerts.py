@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import asyncio
 
 from sqlalchemy import func, select
 
@@ -247,10 +248,14 @@ def run_alert(owner_id, alert_id):
         return None
     result = None
     try:
-        result = discover_for_owner(owner_id, alert_filters(alert))
+        result = asyncio.run(discover_for_owner(owner_id, alert_filters(alert)))
         notifications = create_notifications(owner_id, alert, result.get("jobs", []))
         with db_session.SessionLocal() as db:
-            row = db.get(JobAlert, int(alert_id))
+            row = db.scalar(
+                select(JobAlert).where(JobAlert.id == int(alert_id), JobAlert.owner_id == int(owner_id))
+            )
+            if not row:
+                return None
             row.last_run_at = datetime.now(timezone.utc)
             row.last_run_count = int(result.get("new_jobs", 0))
             row.last_error = ""
@@ -259,7 +264,9 @@ def run_alert(owner_id, alert_id):
         return {**result, "notifications": notifications}
     except Exception as exc:
         with db_session.SessionLocal() as db:
-            row = db.get(JobAlert, int(alert_id))
+            row = db.scalar(
+                select(JobAlert).where(JobAlert.id == int(alert_id), JobAlert.owner_id == int(owner_id))
+            )
             if row:
                 row.last_run_at = datetime.now(timezone.utc)
                 row.last_error = f"{type(exc).__name__}: {exc}"[:2000]

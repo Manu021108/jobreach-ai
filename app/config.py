@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     celery_result_backend: str = "redis://127.0.0.1:6379/1"
     celery_task_always_eager: bool = False
     celery_task_time_limit: int = Field(default=900, ge=60, le=86400)
+    rate_limit_storage_uri: str = "memory://"
     dry_run: bool = True
     max_emails_per_run: int = Field(default=5, ge=1, le=25)
     min_seconds_between_emails: int = Field(default=45, ge=10, le=3600)
@@ -49,7 +50,7 @@ class Settings(BaseSettings):
     auth_cookie_secure: bool = False
     verification_token_hours: int = Field(default=24, ge=1, le=168)
     reset_token_hours: int = Field(default=1, ge=1, le=24)
-    auth_dev_tokens: bool = True
+    auth_dev_tokens: bool = False
     frontend_url: str = "http://127.0.0.1:8000"
     smtp_host: str = ""
     smtp_port: int = 587
@@ -62,7 +63,7 @@ class Settings(BaseSettings):
     stripe_price_id: str = ""
     stripe_unlock_amount: int = Field(default=29900, ge=50)
     stripe_unlock_currency: str = "inr"
-    allow_free_unlock: bool = True
+    allow_free_unlock: bool = False
     hr_database_file: str = "data/hr_database.csv"
     job_discovery_enabled: bool = True
     job_discovery_poll_seconds: int = Field(default=900, ge=60, le=86400)

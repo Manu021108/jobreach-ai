@@ -58,7 +58,7 @@ export function Followups() {
     setRunning(true);
     try {
       const result = await post("/followups/run", {});
-      notify(result?.processed != null ? `Follow-up review complete: ${result.processed} processed.` : "Follow-up automation completed.");
+      notify(result?.generated != null ? `Follow-up review complete: ${result.generated} draft(s) created, ${result.skipped || 0} skipped.` : "Follow-up automation completed.");
     } catch (error) {
       notify(error.message, "error");
     } finally {

@@ -58,7 +58,7 @@ const CHART_THEMES = {
     fill: 0.34,
   },
   light: {
-    colors: ["#0D9F86", "#2F7FE0", "#7C5CE5", "#A87316", "#D95C5C"],
+    colors: ["#087e67", "#4678d5", "#7564cf", "#a87316", "#d95c5c"],
     grid: "rgba(15,29,51,0.09)",
     axis: "#5D708C",
     cursor: "rgba(15,29,51,0.04)",
@@ -86,7 +86,7 @@ export function Deliverability() {
   const [period, setPeriod] = useState("30");
   const [data, setData] = useState(null);
   const [domainData, setDomainData] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(async (days) => {
     setLoading(true);
@@ -117,23 +117,24 @@ export function Deliverability() {
   const series = (data?.series || []).map((item) => ({
     date: item.date,
     sent: item.sent,
-    delivered: item.delivered,
+    delivered: item.delivered || null,
     bounced: item.bounced,
-    opened: item.opened,
-    clicked: item.clicked,
+    blocked: item.blocked,
+    opened: item.opened || null,
+    clicked: item.clicked || null,
+    complained: item.complained,
+    unsubscribed: item.unsubscribed,
     label: formatShortDate(item.date),
   }));
 
-  const replyRate = stats.sent ? Math.round((stats.opened / stats.delivered) * 100) : 0;
-  const clickRate = stats.delivered ? Math.round((stats.clicked / stats.delivered) * 100) : 0;
-  const bounceRate = stats.sent ? Math.round(((stats.bounced + stats.blocked) / stats.sent) * 100) : 0;
-  const complaintRate = stats.sent ? Math.round((stats.complained / stats.sent) * 100) : 0;
+  const bounceRate = stats.sent ? Math.round(((stats.bounced || 0) + (stats.blocked || 0)) / stats.sent * 100) : 0;
+  const complaintRate = stats.sent ? Math.round((stats.complained || 0) / stats.sent * 100) : 0;
 
   const funnel = [
     { label: "Sent", value: stats.sent, color: "#2F7FE0" },
-    { label: "Delivered", value: stats.delivered, color: "#0D9F86" },
-    { label: "Opened", value: stats.opened, color: "#7C5CE5" },
-    { label: "Clicked", value: stats.clicked, color: "#A87316" },
+    { label: "Delivered", value: stats.delivered || null, color: "#0D9F86" },
+    { label: "Opened", value: stats.opened || null, color: "#7C5CE5" },
+    { label: "Clicked", value: stats.clicked || null, color: "#A87316" },
     { label: "Bounced", value: stats.bounced, color: "#D95C5C" },
     { label: "Complaints", value: stats.complained, color: "#F6C76B" },
   ];
@@ -142,7 +143,7 @@ export function Deliverability() {
 
   const exportReport = () => {
     const header = "date,sent,delivered,bounced,blocked,opened,clicked,complained,unsubscribed";
-    const rows = series.map((item) => `${item.date},${item.sent},${item.delivered},${item.bounced},${item.blocked || 0},${item.opened},${item.clicked},${item.complained || 0},${item.unsubscribed || 0}`);
+    const rows = series.map((item) => [item.date, item.sent, item.delivered ?? "", item.bounced, item.blocked ?? "", item.opened ?? "", item.clicked ?? "", item.complained ?? "", item.unsubscribed ?? ""].join(","));
     const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -187,17 +188,16 @@ export function Deliverability() {
         />
         <MetricCard
           label="Deliverability"
-          value={`${((stats.delivered || 0) / Math.max(stats.sent || 1, 1)) * 100}%`}
-          detail={`${stats.delivered || 0} of ${stats.sent || 0} delivered`}
+          value="Unavailable"
+          detail="Delivery confirmations are not connected"
           icon={CheckCircle2}
           tone="teal"
-          trend={stats.sent ? ((stats.delivered || 0) / Math.max(stats.sent, 1)) * 100 : 0}
           spark={series.slice(-12).map((item) => item.delivered)}
         />
         <MetricCard
           label="Open rate"
-          value={`${((stats.opened || 0) / Math.max(stats.delivered || 1, 1)) * 100}%`}
-          detail={`${stats.opened || 0} opens from ${stats.delivered || 0} delivered`}
+          value="Unavailable"
+          detail="Open tracking is not enabled"
           icon={Eye}
           tone="violet"
           spark={series.slice(-12).map((item) => item.opened)}
@@ -205,7 +205,7 @@ export function Deliverability() {
         <MetricCard
           label="Bounce rate"
           value={`${bounceRate}%`}
-          detail={`${stats.bounced + stats.blocked} of ${stats.sent} bounced/blocked`}
+          detail={`${(stats.bounced || 0) + (stats.blocked || 0)} of ${stats.sent || 0} bounced/blocked`}
           icon={AlertTriangle}
           tone={bounceRate > 5 ? "coral" : "amber"}
           spark={series.slice(-12).map((item) => item.bounced + (item.blocked || 0))}
@@ -218,7 +218,7 @@ export function Deliverability() {
             <GlassCard className="chart-card">
               <SectionHeading
                 title="Sending volume & engagement"
-                description="Daily sending volume with deliverability and engagement rates"
+                description="Sent volume is recorded. Delivery and engagement lines appear only when tracking events are available."
                 action={
                   <span className="chart-legend">
                     <i className="tone-blue" /> Sent
@@ -254,8 +254,8 @@ export function Deliverability() {
                     <YAxis tick={{ fill: palette.axis, fontSize: 11 }} axisLine={false} tickLine={false} allowDecimals={false} />
                     <Tooltip content={<ChartTooltip />} />
                     <Area type="monotone" dataKey="sent" stroke={palette.colors[1]} strokeWidth={2.2} fill="url(#sentGradient)" />
-                    <Area type="monotone" dataKey="delivered" stroke={palette.colors[0]} strokeWidth={2.2} fill="url(#deliveredGradient)" />
-                    <Area type="monotone" dataKey="opened" stroke={palette.colors[2]} strokeWidth={2.2} fill="url(#openedGradient)" />
+                    <Area type="monotone" dataKey="delivered" connectNulls={false} stroke={palette.colors[0]} strokeWidth={2.2} fill="url(#deliveredGradient)" />
+                    <Area type="monotone" dataKey="opened" connectNulls={false} stroke={palette.colors[2]} strokeWidth={2.2} fill="url(#openedGradient)" />
                     <Area type="monotone" dataKey="bounced" stroke={palette.colors[3]} strokeWidth={2.2} fill="url(#bouncedGradient)" />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -267,15 +267,15 @@ export function Deliverability() {
               <div className="funnel">
                 {funnel.map((item) => (
                   <div className="funnel-row" key={item.label}>
-                    <div><span>{item.label}</span><strong>{formatShortNumber(item.value)}</strong></div>
-                    <div className="funnel-track"><span className="tone-custom" style={{ background: item.color, width: `${Math.max(3, (item.value / funnelMax) * 100)}%` }} /></div>
+                    <div><span>{item.label}</span><strong>{item.value == null ? "—" : formatShortNumber(item.value)}</strong></div>
+                    <div className="funnel-track"><span className="tone-custom" style={{ background: item.color, width: `${item.value == null ? 0 : Math.max(3, (item.value / funnelMax) * 100)}%` }} /></div>
                   </div>
                 ))}
               </div>
               <div className="funnel-footer">
-                <div><span>Delivery rate</span><strong>{stats.sent ? Math.round((stats.delivered / stats.sent) * 100) : 0}%</strong></div>
-                <div><span>Open rate</span><strong>{stats.delivered ? Math.round((stats.opened / stats.delivered) * 100) : 0}%</strong></div>
-                <div><span>Click rate</span><strong>{stats.delivered ? Math.round((stats.clicked / stats.delivered) * 100) : 0}%</strong></div>
+                <div><span>Delivery rate</span><strong>{stats.delivered ? `${Math.round(stats.delivered / Math.max(stats.sent || 1, 1) * 100)}%` : "—"}</strong></div>
+                <div><span>Open rate</span><strong>{stats.opened && stats.delivered ? `${Math.round(stats.opened / stats.delivered * 100)}%` : "—"}</strong></div>
+                <div><span>Click rate</span><strong>{stats.clicked && stats.delivered ? `${Math.round(stats.clicked / stats.delivered * 100)}%` : "—"}</strong></div>
                 <div><span>Bounce rate</span><strong>{bounceRate}%</strong></div>
                 <div><span>Complaint rate</span><strong>{complaintRate}%</strong></div>
               </div>
@@ -290,25 +290,25 @@ export function Deliverability() {
                   <div className="bounce-row">
                     <span className="bounce-label"><span className="tone-coral" /> Hard bounces</span>
                     <strong>{stats.hard_bounced || 0}</strong>
-                    <ProgressBar value={stats.sent ? Math.round((stats.hard_bounced / stats.sent) * 100) : 0} tone="coral" />
+                    <ProgressBar value={stats.sent ? Math.round((stats.hard_bounced || 0) / stats.sent * 100) : 0} tone="coral" />
                   </div>
                   <div className="bounce-row">
                     <span className="bounce-label"><span className="tone-amber" /> Soft bounces</span>
                     <strong>{stats.soft_bounced || 0}</strong>
-                    <ProgressBar value={stats.sent ? Math.round((stats.soft_bounced / stats.sent) * 100) : 0} tone="amber" />
+                    <ProgressBar value={stats.sent ? Math.round((stats.soft_bounced || 0) / stats.sent * 100) : 0} tone="amber" />
                   </div>
                   <div className="bounce-row">
                     <span className="bounce-label"><span className="tone-coral" /> Blocked</span>
                     <strong>{stats.blocked || 0}</strong>
-                    <ProgressBar value={stats.sent ? Math.round((stats.blocked / stats.sent) * 100) : 0} tone="coral" />
+                    <ProgressBar value={stats.sent ? Math.round((stats.blocked || 0) / stats.sent * 100) : 0} tone="coral" />
                   </div>
                   <div className="bounce-row">
                     <span className="bounce-label"><span className="tone-amber" /> Complaints</span>
                     <strong>{stats.complained || 0}</strong>
-                    <ProgressBar value={stats.sent ? Math.round((stats.complained / stats.sent) * 100) : 0} tone="amber" />
+                    <ProgressBar value={stats.sent ? Math.round((stats.complained || 0) / stats.sent * 100) : 0} tone="amber" />
                   </div>
                 </div>
-              ) : <EmptyState compact icon={CheckCircle2} title="No bounces" description="Great! All emails are being delivered." />}
+              ) : <EmptyState compact icon={CheckCircle2} title="No bounce events recorded" description="This does not confirm delivery. Bounce reporting depends on connected provider events." />}
             </GlassCard>
 
             <GlassCard className="chart-card">
@@ -331,7 +331,7 @@ export function Deliverability() {
                         <tr key={domain.domain}>
                           <td className="domain-name">{domain.domain}</td>
                           <td>
-                            <StatusBadge status={domain.reputation_score > 0.5 ? "GOOD" : domain.reputation_score > 0 ? "FAIR" : "POOR"} />
+                            <StatusBadge status={domain.reputation_score == null ? "UNRATED" : domain.reputation_score > 0.5 ? "GOOD" : domain.reputation_score > 0 ? "FAIR" : "POOR"} />
                           </td>
                           <td>{formatShortNumber(domain.total_sent)}</td>
                           <td>{domain.bounce_rate ? `${(domain.bounce_rate * 100).toFixed(1)}%` : "—"}</td>

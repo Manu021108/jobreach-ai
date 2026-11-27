@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import joinedload
@@ -9,7 +9,7 @@ from app.services.ai_writer import AIWriter
 from app.services.outreach import approve_draft, save_draft
 
 
-BLOCKED_STATUSES = {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED"}
+BLOCKED_STATUSES = {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED", "BOUNCED"}
 CLAIMABLE_STATES = {"QUEUED", "APPROVED"}
 
 

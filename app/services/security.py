@@ -8,8 +8,12 @@ import time
 from app.config import settings
 
 # SECURITY: Require AUTH_SECRET_KEY env var; never auto-generate (invalidates sessions on restart)
-if not settings.auth_secret_key:
-    raise RuntimeError("AUTH_SECRET_KEY must be set in environment (.env). Generate with: python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
+if len(settings.auth_secret_key) < 32 or settings.auth_secret_key.strip().lower() in {
+    "change-me-to-a-long-random-string", "changeme", "secret", "password",
+}:
+    raise RuntimeError("AUTH_SECRET_KEY must be a unique secret of at least 32 characters. Generate with: python -c \"import secrets; print(secrets.token_urlsafe(48))\"")
+if settings.frontend_url.lower().startswith("https://") and not settings.auth_cookie_secure:
+    raise RuntimeError("Set AUTH_COOKIE_SECURE=true when FRONTEND_URL uses HTTPS.")
 SECRET_KEY = settings.auth_secret_key
 SESSION_MAX_AGE = settings.auth_session_days * 24 * 60 * 60
 OAUTH_STATE_MAX_AGE = 10 * 60

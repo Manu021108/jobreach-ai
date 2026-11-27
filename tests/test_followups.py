@@ -16,6 +16,7 @@ from app.services import compliance
 from app.services import followups as followup_service
 from app.services import gmail_tokens
 from app.services import outreach as outreach_service
+from conftest import CsrfTestClient
 from app.services import profile_service
 
 
@@ -55,7 +56,7 @@ def client_factory(monkeypatch, tmp_path):
         "connected": False, "email": "", "expires_at": None, "needs_reconnect": False,
     })
     monkeypatch.setattr(settings, "followup_max_per_run", 5)
-    return lambda: (TestClient(main.app), factory)
+    return lambda: (CsrfTestClient(main.app), factory)
 
 
 def _signup(client, email="student@followups.example"):

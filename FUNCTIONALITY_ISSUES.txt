@@ -1,0 +1,304 @@
+SUPERSEDED HISTORICAL REPORT (2026-11-20)
+See [AUDIT_REPORT.md](AUDIT_REPORT.md) for the current implementation and verification status.
+
+JOBREACH AI - FUNCTIONALITY ISSUES REPORT
+=========================================
+
+Date: 2026-11-20
+Scope: Current working tree of jobreach-ai, including the uncommitted CSRF middleware change in main.py.
+Method: Full code review of main.py, app/**, frontend/src/**, tests/**, migrations/**, configuration, README and existing review notes, plus local test/build execution.
+
+VERIFICATION RESULTS
+--------------------
+- Python tests: ".venv\Scripts\python.exe -m pytest -q --tb=line --disable-warnings -p no:cacheprovider"
+  Result: 40 failed, 26 passed, 1 warning in 39.84s.
+  Representative confirmed failures include:
+    - main.py:624 -> NameError: name 'recent_contacts' is not defined
+    - app/services/campaign.py:212 -> NameError: name 'timedelta' is not defined
+    - tests/test_profile_prompts.py:44 -> assert 3 == 2 (extra AI connectivity call)
+    - many tests -> KeyError: 'dev_verification_token' after shared rate-limiter limits are hit
+    - several tests -> 403 from CSRF middleware because test client does not send X-CSRF-Token
+- Frontend build: "npm run build" in frontend/
+  Result: build succeeded in 21.39s, with a bundle-size warning (1,063.28 kB JS chunk).
+  Note: Vite/esbuild does not detect undefined React variables, so runtime page crashes below are not caught by the build.
+
+
+CRITICAL / BLOCKING ISSUES
+--------------------------
+
+1. Dashboard endpoint always crashes with NameError.
+   Evidence:
+     - main.py:624 calls recent_contacts(user.id)
+     - main.py:52-82 does not import recent_contacts
+     - app/services/outreach.py:236 defines it
+   Impact: GET /api/dashboard returns 500 for every signed-in user; the Overview page cannot load recent contacts.
+   Verification: pytest failures in tests/test_contacts_pagination.py and tests/test_auth.py show the exact NameError.
+
+2. Campaign queueing always crashes with NameError.
+   Evidence:
+     - app/services/campaign.py:1 imports only datetime and timezone
+     - app/services/campaign.py:212 uses timedelta(seconds=...)
+     - endpoint: main.py:942-945
+   Impact: POST /api/campaigns/{id}/queue fails; approved drafts cannot be queued for auto-send. This blocks the main campaign workflow.
+
+3. Global job discovery endpoint returns an unawaited coroutine.
+   Evidence:
+     - main.py:718-724 defines a synchronous endpoint that returns job_discovery_engine.discover_for_owner(...)
+     - app/services/job_discovery_engine.py:241 defines discover_for_owner as async def
+   Impact: POST /api/jobs/discover fails during response serialization (500 / coroutine not iterable) and leaves a RuntimeWarning. The uncommitted CSRF bypass at main.py:104-106 does not fix this underlying bug.
+
+4. Job alerts never produce notifications.
+   Evidence:
+     - app/services/job_alerts.py:250 calls async discover_for_owner(...) without await
+     - app/services/job_alerts.py:251 then calls result.get(...)
+     - broad except at app/services/job_alerts.py:260-277 masks the AttributeError
+   Impact: Manual alert runs and scheduled Celery alert runs return zero notifications, record a misleading "Alert run failed" warning, and never populate job alerts.
+
+5. Public POST integrations are rejected by CSRF middleware.
+   Evidence:
+     - main.py:91-119 requires X-CSRF-Token for all non-safe methods
+     - Stripe webhook: main.py:1138-1143 (public POST)
+     - Gmail one-click unsubscribe: main.py:1394-1396 and gmail_service.py:75-78
+   Impact: Stripe cannot activate or revoke paid unlocks because the webhook gets 403 before signature verification; Gmail one-click unsubscribe cannot record opt-outs. Browser UI requests work because frontend/src/lib/api.js:14-16 sends the header.
+
+6. Password-reset/verification dev tokens are enabled by default and returned to unauthenticated callers.
+   Evidence:
+     - app/config.py:52 auth_dev_tokens default True
+     - main.py:465-479 (/api/auth/register), main.py:492-499 (/api/auth/resend-verification), main.py:541-548 (/api/auth/reset-request)
+     - app/services/auth.py:122-149 generates tokens; app/services/mailer.py:7-9 has no default SMTP transport
+   Impact: If SMTP is not configured (common in a fresh local setup), an unauthenticated caller can request a reset for any account, read dev_reset_token from the response, and take over the account via /api/auth/reset-confirm. The same pattern exposes verification tokens. This is both a security and functionality defect.
+
+
+HIGH SEVERITY ISSUES
+--------------------
+
+7. Semantic Match page crashes on render.
+   Evidence:
+     - frontend/src/pages/SemanticMatch.jsx:146-171 references best and matchedSkills, neither of which is declared
+     - frontend/src/pages/SemanticMatch.jsx:183 uses SearchBar, but the import list at lines 14-25 does not include it
+   Impact: Opening /semantic throws ReferenceError before the page renders. Build succeeds, so this only appears at runtime.
+
+8. Auth mode switching calls an undefined function.
+   Evidence:
+     - frontend/src/pages/Auth.jsx:109, 141, 144 call switchMode(id)
+     - no switchMode is defined in the component (only setMode at line 22)
+   Impact: Sign-in tabs, "Forgot your password?", and "Back to sign in" throw ReferenceError; registration/reset navigation is broken.
+
+9. Semantic matching cannot produce results for a fresh user.
+   Evidence:
+     - app/services/semantic_matcher.py:103-128 defines store_resume_embedding
+     - grep shows no call sites for store_resume_embedding
+     - app/services/semantic_matcher.py:141-145 returns [] when no ResumeEmbedding exists
+     - main.py:1493-1500 rebuild endpoint only rebuilds job embeddings
+   Impact: Completing onboarding and clicking "Rebuild embeddings" still yields zero semantic matches. The UI text at SemanticMatch.jsx:175 and :231 tells the user to build a resume embedding in Settings, but no such control exists.
+
+10. Semantic matcher uses datetime without importing it.
+    Evidence:
+      - app/services/semantic_matcher.py:5-18 has no datetime/timezone import
+      - used at :90 and :116
+      - exceptions are swallowed at :99-101 and :126-128
+    Impact: Updating existing job/resume embeddings fails silently and semantic results can remain stale.
+
+11. Semantic matching endpoints expose other users' jobs.
+    Evidence:
+      - main.py:1477-1490 authenticates the caller but passes only job_id/user id to matcher methods
+      - app/services/semantic_matcher.py:148-152 and :194-198 query JobPosting without an owner_id filter
+    Impact: Any verified user can receive job data belonging to another account via /api/match/semantic or /api/jobs/{id}/similar.
+
+12. Job discovery persistence can reuse and mutate another user's job row.
+    Evidence:
+      - app/services/job_discovery_engine.py:170-175 builds conditions with owner_id AND (fingerprint IN ... OR url IN ...), but the or_() wraps the owner condition incorrectly in the intended logic: the owner predicate is included in the OR list
+      - rows found by fingerprint/url are updated at :215-237
+    Impact: Two users discovering the same public job can share one row; the second user may see no new job while the first user's match score/last-seen state is changed.
+
+13. Deliverability tracking is not wired into send flows.
+    Evidence:
+      - service.record_send exists at app/services/deliverability.py:159
+      - only exposed through manual endpoint main.py:1543-1564
+      - manual send path main.py:1063-1087 and auto-send path app/services/auto_sender.py:433-469 never call it
+      - tracking pixel helper at app/services/deliverability.py:478 is unused
+    Impact: Normal sends create no EmailTrackingEvent, so /api/deliverability/stats, opens, clicks, and bounce attribution cannot work end-to-end.
+
+14. Hard bounces set an invalid contact status and do not reliably block outreach.
+    Evidence:
+      - app/services/deliverability.py:225-230 sets contact.status = "BOUNCED"
+      - valid statuses are defined at app/services/outreach.py:14-17 and do not include BOUNCED
+      - app/services/campaign.py:12 blocked statuses also omit BOUNCED
+    Impact: Hard-bounced contacts are not consistently filtered from contact lists or future campaigns.
+
+15. Tracking endpoints accept IDs belonging to other users.
+    Evidence:
+      - main.py:1543-1579 accepts arbitrary draft_id/contact_id/tracking_id
+      - app/services/deliverability.py:159-189 and :200-233 do not verify ownership before recording/updating
+    Impact: A signed-in user can create tracking records for another user's drafts/contacts or modify another user's bounce state.
+
+16. Stale auto-send reconciliation is not owner-scoped.
+    Evidence:
+      - app/services/auto_sender.py:207-230 takes owner_id but the query filters only CampaignContact.state and Campaign.status
+      - reconcile_stale_sending() is called per owner from run_once()
+    Impact: Processing user B can reconcile or pause campaigns based on user A's stale SENDING entries.
+
+17. Stripe payment_intent handling stores the wrong ID and breaks refunds.
+    Evidence:
+      - app/services/billing.py:185-186 sets session_id = obj.id and payment_intent_id = obj.payment_intent
+      - for payment_intent.succeeded, obj.id is the payment-intent ID and obj.payment_intent is typically absent
+      - refund lookup at app/services/billing.py:226-230 searches stripe_payment_intent_id
+    Impact: A payment-intent success can create an order with the wrong session ID and no payment-intent ID; later charge.refunded cannot find the order, so entitlement is not revoked.
+
+18. Partial profile updates silently erase omitted fields.
+    Evidence:
+      - main.py:1220-1228 passes payload.model_dump() to profile_service.save_profile
+      - app/services/profile_service.py:36-37 writes every field, converting missing/None values to ""
+      - ProfileInput fields at main.py:234-242 all default to None
+    Impact: Updating only one profile field clears the others, degrading profile completeness, AI draft quality, and matching.
+
+19. Careers-page fallback calls an undefined async verifier.
+    Evidence:
+      - app/services/job_discovery.py:270 calls _verify_job_async(...)
+      - only synchronous verify_job is defined at app/services/job_discovery.py:197
+    Impact: When public sources return no jobs and a careers page is found, the fallback always fails and records a warning instead of jobs.
+
+20. "Admin only" embedding rebuild has no admin authorization.
+    Evidence:
+      - main.py:1493-1500 docstring says admin only
+      - dependency is only get_current_user; no admin role exists in the models
+    Impact: Any verified user can trigger a global embedding rebuild, enabling resource abuse.
+
+21. Free HR-database unlock is enabled by default, bypassing the documented paid flow.
+    Evidence:
+      - app/config.py:65 allow_free_unlock default True
+      - main.py:1128-1135 exposes POST /api/billing/free-unlock
+      - .env.example does not define ALLOW_FREE_UNLOCK; README section 3.2 describes Stripe-only access
+    Impact: A deployment copied from .env.example grants the paid database free by default.
+
+22. CSRF middleware change in the working tree weakens protection.
+    Evidence:
+      - git diff main.py shows the old login/register-only exemption replaced by a blanket exemption for all /api/auth/* when no csrf cookie exists
+      - uncommitted main.py:104-106 unconditionally skips CSRF for POST /api/jobs/discover
+    Impact: State-changing auth endpoints and job discovery no longer receive CSRF checks in those cases. The jobs/discover bypass also hides the real unawaited-coroutine bug in item 3.
+
+
+MEDIUM SEVERITY ISSUES
+----------------------
+
+23. Follow-up automation success message checks a field the backend never returns.
+    Evidence:
+      - frontend/src/pages/Followups.jsx:60-61 checks result.processed
+      - app/services/followups.py:86 returns {"generated": ..., "skipped": ...}
+    Impact: Users never see how many follow-up drafts were created.
+
+24. Semantic result payload is missing fields the UI depends on.
+    Evidence:
+      - app/services/semantic_matcher.py:167-181 returns id, title, company_name, location, description, url, source, match_score, match_reasons, semantic_score
+      - frontend/src/pages/SemanticMatch.jsx:208, :260, :268, :274 expect contact_id, active, verified_at, created_at
+    Impact: Draft buttons are always blocked, "Open contact in studio" never appears, and verified/newest indicators are wrong.
+
+25. Semantic modal uses the wrong object shape and undefined handlers.
+    Evidence:
+      - frontend/src/components/JobCard.jsx:50 calls onOpen(job)
+      - frontend/src/pages/SemanticMatch.jsx:205 passes setDetail, but modal code at :246-274 expects detail.job.*
+      - handleMatch and handleDraft at :252-253 are not defined in this page
+    Impact: After fixing the render crash, clicking Details or modal action buttons throws errors.
+
+26. Semantic score is not displayed by JobCard.
+    Evidence:
+      - frontend/src/pages/SemanticMatch.jsx:222 passes semanticScore
+      - frontend/src/components/JobCard.jsx:15 does not accept it and :46 renders job.match_score
+    Impact: Semantic results show the keyword score or 0 instead of the semantic similarity.
+
+27. ProgressBar size prop is ignored.
+    Evidence:
+      - frontend/src/pages/SemanticMatch.jsx:131 passes size={108}
+      - frontend/src/components/ui/index.jsx:249 defines ProgressBar with value/tone/label only
+    Impact: Profile-completeness bar has the wrong size.
+
+28. Parsed resume experience level renders literal braces.
+    Evidence:
+      - frontend/src/pages/Resume.jsx:211 uses ` · {parsedData.experience_level}` inside a template literal
+      - same pattern at frontend/src/pages/Resume.jsx:301
+    Impact: Parsed resume preview shows literal "{parsedData.experience_level}" instead of the value.
+
+29. Deliverability page briefly renders NaN.
+    Evidence:
+      - frontend/src/pages/Deliverability.jsx:89 initializes stats as {}
+      - :208 computes stats.bounced + stats.blocked while loading is initially false
+    Impact: "NaN of undefined bounced/blocked" is shown before the first API response.
+
+30. Notification dot does not reappear for later non-job alerts.
+    Evidence:
+      - frontend/src/components/layout/Topbar.jsx:50 initializes notificationsSeen from job unread count
+      - :138-141 sets it true when the panel opens
+      - :168 uses that flag to hide the dot permanently
+    Impact: New follow-up/draft/campaign notifications after the first panel open do not show the dot.
+
+31. AIWriter performs an extra LLM connectivity call per instance.
+    Evidence:
+      - app/services/ai_writer.py:245-257 _check_local_llm()
+      - called at :288 and :333 plus endpoint main.py:1424
+      - tests/test_profile_prompts.py:44 expects 2 calls; actual is 3
+    Impact: One unnecessary network call per draft and a failing test. May also cause generator creation to fail if the probe is flaky.
+
+32. Rate limiting uses process-local in-memory state.
+    Evidence:
+      - main.py:131 Limiter(key_func=get_remote_address) with decorators at :466, :483, :493, :498, :507, :542, :552
+    Impact: Limits are not shared across API workers; test cases contaminate each other (seen as KeyError: dev_verification_token after 5 registrations from the same TestClient address).
+
+33. CSRF setup breaks non-browser API clients and most current tests.
+    Evidence:
+      - main.py:91-119 requires header for unsafe methods
+      - frontend/src/lib/api.js:14-16 sends it, but tests/** contain no X-CSRF-Token usage
+    Impact: 22 of the 40 baseline pytest failures disappear when CSRF and limiter are disabled in-memory. Browser UI is mostly unaffected, but tests and direct API clients break after login.
+
+34. ML dependencies are declared but unavailable and incorrectly configured.
+    Evidence:
+      - requirements.txt:24-25 lists sentence-transformers and pgvector, but current .venv logs "not available" warnings
+      - numpy is imported directly at app/services/semantic_matcher.py:10 but is not declared in requirements.txt
+      - models store embeddings as JSON at app/db/models.py:319 and :331; imported pgvector.sqlalchemy.Vector is unused
+    Impact: Semantic features are disabled or degraded even when requirements are "installed"; pgvector requirement is misleading.
+
+35. Startup scripts can race database readiness and orphan Windows processes.
+    Evidence:
+      - run_unix.sh:8-13 and run_windows.bat:11-19 run docker compose up -d then alembic upgrade head immediately
+      - docker-compose.yml:12-16 defines a healthcheck but launchers do not wait for it
+      - run_windows.bat:20-22 launches API/worker/Beat with cmd /k and no cleanup trap
+    Impact: Fresh-start migration failures and leftover processes on Windows.
+
+36. Configuration and documentation are contradictory.
+    Evidence:
+      - app/config.py:10 defaults to PostgreSQL; .env.example:3 uses PostgreSQL
+      - local .env uses SQLite
+      - README:3 and :199 describe SQLite; README:138-147 describes PostgreSQL
+      - README:208-212 recommends pytest -q, but 40 tests currently fail
+      - .env.example:63 sets AUTH_DEV_TOKENS=true and :60 uses a placeholder secret
+    Impact: Operators can initialize/migrate the wrong database, ship insecure defaults, and trust a test command that currently fails.
+
+
+LOW SEVERITY / POLISH
+---------------------
+
+37. Large frontend bundle.
+    Evidence: npm run build reports a 1,063.28 kB JS chunk (311.52 kB gzip).
+    Impact: Slow initial load; no code splitting for heavy pages/charts.
+
+38. Existing OPERATIONAL_ERRORS.md is stale and contains unsupported claims.
+    Evidence: It claims missing virtualenv, missing dependencies, missing migrations, no README, and only one test file. Inspection contradicts all of these: .venv/ and env/ exist, requirements are installed, migrations/versions contains three revisions, README exists, and tests/ contains 16 test modules.
+    Impact: Following that report would waste time and could lead to unnecessary regeneration of migrations.
+
+
+VERIFIED NOT ISSUES (to avoid false leads)
+------------------------------------------
+- Alembic migration/schema parity was checked by applying revisions c2b4e7766f4c, e6b1f9c2a7d4, and ecbdad42974e to in-memory SQLite and comparing with app/db/models.py; no missing/extra tables, columns, indexes, or constraints were found.
+- Frontend production build succeeds; the failures above are runtime/logic issues, not compile failures.
+- The frontend API helper does send CSRF headers for unsafe methods when the cookie exists.
+
+
+RECOMMENDED FIX ORDER
+---------------------
+1. Fix runtime blockers: recent_contacts import, timedelta import, await/async mismatches in job discovery and job alerts.
+2. Fix public POST CSRF handling with explicit exemptions for /api/billing/webhook and /api/unsubscribe; revert the blanket /api/auth/* and /api/jobs/discover bypasses.
+3. Disable auth_dev_tokens and allow_free_unlock by default; rotate any secrets if the local dev token flow was exposed.
+4. Fix frontend runtime crashes in SemanticMatch.jsx and Auth.jsx.
+5. Wire deliverability into send flows and correct status values.
+6. Add owner filters to semantic, tracking, reconciliation, and job-discovery persistence queries.
+7. Update tests to handle CSRF/rate limits correctly, then fix remaining genuine failures.
+8. Reconcile README/.env.example/default config and remove or rewrite stale OPERATIONAL_ERRORS.md.

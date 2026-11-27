@@ -160,56 +160,31 @@ export function WorkspaceProvider({ user, setUser, children }) {
   }, [notify]);
 
   const refresh = useCallback(async (options = {}) => {
-    try {
-      const [
-        overview,
-        draftRows,
-        followupRows,
-        config,
-        billingStatus,
-        database,
-        auditRows,
-        analyticsData,
-        inboxRows,
-        campaignRows,
-        jobAlertRows,
-        jobNotificationRows,
-        jobUnread,
-      ] = await Promise.all([
-        api("/dashboard"),
-        api("/drafts"),
-        api("/followups"),
-        api("/settings"),
-        api("/billing/entitlement"),
-        api("/hr-database"),
-        api("/audit?limit=200"),
-        api("/analytics?days=30"),
-        api("/inbox?limit=60"),
-        api("/campaigns"),
-        api("/job-alerts"),
-        api("/job-notifications?limit=8"),
-        api("/job-notifications/unread-count"),
-      ]);
-      setDashboard(overview);
-      setDrafts(draftRows);
-      setFollowups(followupRows);
-      setSettings(config);
-      setBilling(billingStatus);
-      setHrDatabase(database);
-      setAuditLog(auditRows);
-      setAnalytics(analyticsData);
-      setInbox(inboxRows);
-      setCampaigns(campaignRows);
-      setJobAlerts(jobAlertRows);
-      setJobNotifications(jobNotificationRows);
-      setJobUnreadCount(jobUnread?.count || 0);
-      setError("");
-      if (options.skipContacts !== true && contactParamsRef.current) await reloadContacts();
-      return true;
-    } catch (requestError) {
-      setError(requestError.message);
-      return false;
-    }
+    const resources = [
+      ["dashboard", () => api("/dashboard"), setDashboard],
+      ["drafts", () => api("/drafts"), setDrafts],
+      ["follow-ups", () => api("/followups"), setFollowups],
+      ["settings", () => api("/settings"), setSettings],
+      ["billing", () => api("/billing/entitlement"), setBilling],
+      ["HR database", () => api("/hr-database"), setHrDatabase],
+      ["activity", () => api("/audit?limit=200"), setAuditLog],
+      ["analytics", () => api("/analytics?days=30"), setAnalytics],
+      ["inbox", () => api("/inbox?limit=60"), setInbox],
+      ["campaigns", () => api("/campaigns"), setCampaigns],
+      ["job alerts", () => api("/job-alerts"), setJobAlerts],
+      ["notifications", () => api("/job-notifications?limit=8"), setJobNotifications],
+      ["notification count", () => api("/job-notifications/unread-count"), (value) => setJobUnreadCount(value?.count || 0)],
+    ];
+    const results = await Promise.allSettled(resources.map(([, load]) => load()));
+    const failed = [];
+    results.forEach((result, index) => {
+      const [name, , apply] = resources[index];
+      if (result.status === "fulfilled") apply(result.value);
+      else failed.push(name);
+    });
+    if (options.skipContacts !== true && contactParamsRef.current) await reloadContacts();
+    setError(failed.length ? `Could not refresh ${failed.join(", ")}. Other workspace data is current.` : "");
+    return failed.length === 0;
   }, [reloadContacts]);
 
   useEffect(() => {

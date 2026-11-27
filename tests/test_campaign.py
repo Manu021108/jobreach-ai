@@ -11,6 +11,7 @@ from app.services import auth as auth_service
 from app.services import campaign as campaign_service
 from app.services import gmail_tokens
 from app.services import outreach as outreach_service
+from conftest import CsrfTestClient
 from app.services import profile_service
 
 
@@ -41,7 +42,7 @@ def client_factory(monkeypatch, tmp_path):
         monkeypatch.setattr(module, "SessionLocal", factory)
     monkeypatch.setattr(main, "init_db", lambda: None)
     monkeypatch.setattr(campaign_service, "AIWriter", FakeWriter)
-    return lambda: (TestClient(main.app), factory)
+    return lambda: (CsrfTestClient(main.app), factory)
 
 
 def _signup(client, email="student@campaign.example"):

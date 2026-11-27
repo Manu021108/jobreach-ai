@@ -284,10 +284,6 @@ class AIWriter:
         }
 
     def generate(self, contact, resume_filename="resume.pdf", mode="general") -> dict:
-        # Check if local LLM is available
-        if not self._check_local_llm():
-            return self._get_fallback_draft(contact, resume_filename, mode)
-
         profile = self._profile()
         mode = mode if mode in MODE_GUIDANCE else "general"
 
@@ -329,10 +325,6 @@ class AIWriter:
             return self._get_fallback_draft(contact, resume_filename, mode)
 
     def generate_for_job(self, contact, job, match=None, resume_filename="resume.pdf") -> dict:
-        # Check if local LLM is available
-        if not self._check_local_llm():
-            return self._get_fallback_draft(contact, resume_filename, "application")
-
         profile = self._profile()
         draft = _structured_draft(contact, profile, "application", job=job)
 

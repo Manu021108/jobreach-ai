@@ -12,8 +12,10 @@ function salaryLabel(job) {
   return `${symbol}${short(job.salary_max || job.salary_min)}`;
 }
 
-export function JobCard({ job, onOpen, onMatch, onDraft, matching, drafting }) {
+export function JobCard({ job, onOpen, onMatch, onDraft, matching, drafting, semanticScore }) {
   const evidence = parseEvidence(job.evidence);
+  const score = semanticScore ?? job.match_score ?? 0;
+  const scoreLabel = semanticScore != null ? "Semantic fit" : "Match score";
   return (
     <GlassCard className="job-card">
       <div className="job-card-head">
@@ -43,8 +45,8 @@ export function JobCard({ job, onOpen, onMatch, onDraft, matching, drafting }) {
       ) : null}
       <div className="job-card-footer">
         <div className="job-score">
-          <ProgressRing value={job.match_score || 0} size={52} />
-          <span>Match score</span>
+          <ProgressRing value={score} size={52} />
+          <span>{scoreLabel}</span>
         </div>
         <div className="job-actions">
           <Button variant="ghost" size="sm" onClick={() => onOpen?.(job)}>Details</Button>

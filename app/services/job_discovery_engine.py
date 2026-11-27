@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from app.config import settings
 from app.db import session as db_session
@@ -167,12 +167,15 @@ def persist_jobs(owner_id, jobs):
     with db_session.SessionLocal() as db:
         fingerprints = [job.get("fingerprint") for job in jobs if job.get("fingerprint")]
         urls = [job.get("url") for job in jobs if job.get("url")]
-        conditions = [JobPosting.owner_id == int(owner_id)]
+        match_conditions = []
         if fingerprints:
-            conditions.append(JobPosting.fingerprint.in_(fingerprints))
+            match_conditions.append(JobPosting.fingerprint.in_(fingerprints))
         if urls:
-            conditions.append(JobPosting.url.in_(urls))
-        existing = list(db.scalars(select(JobPosting).where(or_(*conditions))).all())
+            match_conditions.append(JobPosting.url.in_(urls))
+        conditions = [JobPosting.owner_id == int(owner_id)]
+        if match_conditions:
+            conditions.append(or_(*match_conditions))
+        existing = list(db.scalars(select(JobPosting).where(and_(*conditions))).all())
         by_fingerprint = {row.fingerprint: row for row in existing if row.fingerprint}
         by_url = {row.url: row for row in existing}
         for item in jobs:

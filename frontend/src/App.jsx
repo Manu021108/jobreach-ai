@@ -1,27 +1,32 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { AppLayout } from "./components/layout/AppLayout";
 import { WorkspaceProvider } from "./context/WorkspaceContext";
 import { api } from "./lib/api";
-import { Activity } from "./pages/Activity";
-import { Analytics } from "./pages/Analytics";
 import { Auth, VerifyEmail } from "./pages/Auth";
-import { Campaigns } from "./pages/Campaigns";
-import { Companies } from "./pages/Companies";
-import { Deliverability } from "./pages/Deliverability";
-import { Discovery } from "./pages/Discovery";
-import { Followups } from "./pages/Followups";
-import { Inbox } from "./pages/Inbox";
 import { Legal } from "./pages/Legal";
-import { Match } from "./pages/Match";
-import { NotFound } from "./pages/NotFound";
 import { Onboarding } from "./pages/Onboarding";
-import { Overview } from "./pages/Overview";
-import { Resume } from "./pages/Resume";
-import { SemanticMatch } from "./pages/SemanticMatch";
-import { Settings } from "./pages/Settings";
-import { Studio } from "./pages/Studio";
-import { Unlock } from "./pages/Unlock";
+
+const Activity = lazy(() => import("./pages/Activity").then((m) => ({ default: m.Activity })));
+const Analytics = lazy(() => import("./pages/Analytics").then((m) => ({ default: m.Analytics })));
+const Campaigns = lazy(() => import("./pages/Campaigns").then((m) => ({ default: m.Campaigns })));
+const Companies = lazy(() => import("./pages/Companies").then((m) => ({ default: m.Companies })));
+const Deliverability = lazy(() => import("./pages/Deliverability").then((m) => ({ default: m.Deliverability })));
+const Discovery = lazy(() => import("./pages/Discovery").then((m) => ({ default: m.Discovery })));
+const Followups = lazy(() => import("./pages/Followups").then((m) => ({ default: m.Followups })));
+const Inbox = lazy(() => import("./pages/Inbox").then((m) => ({ default: m.Inbox })));
+const Match = lazy(() => import("./pages/Match").then((m) => ({ default: m.Match })));
+const NotFound = lazy(() => import("./pages/NotFound").then((m) => ({ default: m.NotFound })));
+const Overview = lazy(() => import("./pages/Overview").then((m) => ({ default: m.Overview })));
+const Resume = lazy(() => import("./pages/Resume").then((m) => ({ default: m.Resume })));
+const SemanticMatch = lazy(() => import("./pages/SemanticMatch").then((m) => ({ default: m.SemanticMatch })));
+const Settings = lazy(() => import("./pages/Settings").then((m) => ({ default: m.Settings })));
+const Studio = lazy(() => import("./pages/Studio").then((m) => ({ default: m.Studio })));
+const Unlock = lazy(() => import("./pages/Unlock").then((m) => ({ default: m.Unlock })));
+
+function PageLoading() {
+  return <div className="page-loading" role="status"><span className="loading-orb"><span /></span><p>Preparing this workspace…</p></div>;
+}
 
 function App() {
   const location = useLocation();
@@ -80,27 +85,29 @@ function App() {
 
   return (
     <WorkspaceProvider user={user} setUser={setUser}>
-      <Routes>
-        <Route element={<AppLayout />}>
-          <Route path="/" element={<Overview />} />
-          <Route path="/companies" element={<Companies />} />
-          <Route path="/discovery" element={<Discovery />} />
-          <Route path="/match" element={<Match />} />
-          <Route path="/semantic" element={<SemanticMatch />} />
-          <Route path="/studio" element={<Studio />} />
-          <Route path="/campaigns" element={<Campaigns />} />
-          <Route path="/followups" element={<Followups />} />
-          <Route path="/inbox" element={<Inbox />} />
-          <Route path="/analytics" element={<Analytics />} />
-          <Route path="/activity" element={<Activity />} />
-          <Route path="/deliverability" element={<Deliverability />} />
-          <Route path="/resume" element={<Resume />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/unlock" element={<Unlock />} />
-          <Route path="/legal" element={<Legal />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
-      </Routes>
+      <Suspense fallback={<PageLoading />}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="/" element={<Overview />} />
+            <Route path="/companies" element={<Companies />} />
+            <Route path="/discovery" element={<Discovery />} />
+            <Route path="/match" element={<Match />} />
+            <Route path="/semantic" element={<SemanticMatch />} />
+            <Route path="/studio" element={<Studio />} />
+            <Route path="/campaigns" element={<Campaigns />} />
+            <Route path="/followups" element={<Followups />} />
+            <Route path="/inbox" element={<Inbox />} />
+            <Route path="/analytics" element={<Analytics />} />
+            <Route path="/activity" element={<Activity />} />
+            <Route path="/deliverability" element={<Deliverability />} />
+            <Route path="/resume" element={<Resume />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/unlock" element={<Unlock />} />
+            <Route path="/legal" element={<Legal />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </Suspense>
     </WorkspaceProvider>
   );
 }

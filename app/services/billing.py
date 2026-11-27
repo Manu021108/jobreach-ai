@@ -182,8 +182,12 @@ def handle_webhook(payload, signature_header):
                 except (TypeError, ValueError):
                     user_id = None
 
-            session_id = str(_value(obj, "id") or "")  # checkout session id
+            session_id = str(_value(obj, "id") or "")  # checkout session id for checkout events
             payment_intent_id = str(_value(obj, "payment_intent") or "")  # payment intent id
+            # For payment_intent.succeeded events, obj.id IS the payment intent id
+            if event_type == "payment_intent.succeeded" and not payment_intent_id:
+                payment_intent_id = session_id
+                session_id = ""
 
             if not user_id:
                 return {"ignored": True, "type": event_type, "reason": "missing user"}

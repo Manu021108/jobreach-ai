@@ -14,6 +14,7 @@ from app.services import auth as auth_service
 from app.services import billing as billing_service
 from app.services import gmail_tokens, hr_database
 from app.services import outreach as outreach_service
+from conftest import CsrfTestClient
 from app.services import profile_service
 
 
@@ -106,7 +107,7 @@ def client_factory(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "stripe_price_id", "")
     monkeypatch.setattr(settings, "stripe_unlock_amount", 29900)
     monkeypatch.setattr(settings, "stripe_unlock_currency", "inr")
-    return lambda: (TestClient(main.app), FakeStripe())
+    return lambda: (CsrfTestClient(main.app), FakeStripe())
 
 
 def _signup(client, email="student@billing.example"):

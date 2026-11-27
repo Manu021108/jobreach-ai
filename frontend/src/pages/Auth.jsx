@@ -106,7 +106,7 @@ export function Auth({ onAuthenticated, initialMode = "login", initialToken = ""
           {mode !== "reset-confirm" ? (
             <div className="auth-tabs">
               {MODES.map((item) => (
-                <button type="button" key={item.id} className={mode === item.id || (item.id === "reset" && mode === "reset-confirm") ? "active" : ""} onClick={() => switchMode(item.id)}>
+                <button type="button" key={item.id} className={mode === item.id || (item.id === "reset" && mode === "reset-confirm") ? "active" : ""} onClick={() => setMode(item.id)}>
                   {item.label}
                 </button>
               ))}
@@ -138,10 +138,10 @@ export function Auth({ onAuthenticated, initialMode = "login", initialToken = ""
           </Button>
 
           {mode === "login" ? (
-            <button type="button" className="auth-link-button" onClick={() => switchMode("reset")}>Forgot your password?</button>
+            <button type="button" className="auth-link-button" onClick={() => setMode("reset")}>Forgot your password?</button>
           ) : null}
           {mode === "reset" || mode === "reset-confirm" ? (
-            <button type="button" className="auth-link-button" onClick={() => switchMode("login")}>Back to sign in</button>
+            <button type="button" className="auth-link-button" onClick={() => setMode("login")}>Back to sign in</button>
           ) : null}
 
           <p className="auth-footnote">Private workspace · Your outreach data stays in your account</p>

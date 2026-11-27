@@ -34,7 +34,8 @@ def save_profile(user_id, values):
             row = StudentProfile(user_id=int(user_id))
             db.add(row)
         for field, limit in FIELDS.items():
-            setattr(row, field, str(values.get(field) or "")[:limit])
+            if field in values:
+                setattr(row, field, str(values.get(field) or "")[:limit])
         user.name = row.full_name or user.name
         db.commit()
         db.refresh(row)

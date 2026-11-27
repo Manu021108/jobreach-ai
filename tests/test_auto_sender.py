@@ -18,6 +18,7 @@ from app.services import followups as followup_service
 from app.services import gmail_tokens
 from app.services import job_discovery_worker
 from app.services import outreach as outreach_service
+from conftest import CsrfTestClient
 from app.services import profile_service
 
 
@@ -97,7 +98,7 @@ def client_factory(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "min_seconds_between_emails", 0)
     monkeypatch.setattr(settings, "auto_send_max_attempts", 3)
     monkeypatch.setattr(settings, "auto_send_retry_backoff_seconds", 60)
-    return lambda: (TestClient(main.app), factory)
+    return lambda: (CsrfTestClient(main.app), factory)
 
 
 def _signup(client, email="student@auto-sender.example"):

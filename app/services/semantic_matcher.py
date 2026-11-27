@@ -1,43 +1,20 @@
-"""
-Semantic matching service using vector embeddings for job-candidate matching.
-Supports pgvector (PostgreSQL) and in-memory fallback.
-"""
-import json
+"""Semantic matching with lazily loaded embeddings stored in the database."""
 import logging
-import os
+import math
+from datetime import datetime, timezone
 from typing import Optional
 
-import numpy as np
 from sqlalchemy import select, func
-from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.orm import Session
 
-from app.config import settings
-from app.db.models import JobEmbedding, JobPosting, ResumeEmbedding, User
+from app.db.models import JobEmbedding, JobPosting, Resume, ResumeEmbedding, StudentProfile
 from app.db.session import SessionLocal
-from app.services.ai_writer import AIWriter
+from app.services.resume_parser import parse_resume
 
 logger = logging.getLogger(__name__)
 
 # Embedding model configuration
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # 384 dimensions
-EMBEDDING_DIM = 384
-
-# Try to import sentence-transformers, fall back gracefully
-try:
-    from sentence_transformers import SentenceTransformer
-    _transformer_available = True
-except ImportError:
-    _transformer_available = False
-    logger.warning("sentence-transformers not available. Install with: pip install sentence-transformers")
-
-# Try to import pgvector, fall back to in-memory
-try:
-    from pgvector.sqlalchemy import Vector
-    _pgvector_available = True
-except ImportError:
-    _pgvector_available = False
-    logger.warning("pgvector not available. Install with: pip install pgvector")
+_transformer_available = None
 
 
 class SemanticMatcher:
@@ -49,13 +26,20 @@ class SemanticMatcher:
 
     def _get_model(self) -> Optional["SentenceTransformer"]:
         """Lazy load the embedding model."""
-        if not _transformer_available:
+        global _transformer_available
+        if _transformer_available is False:
             return None
 
         if self._model is None:
             try:
+                from sentence_transformers import SentenceTransformer
+                _transformer_available = True
                 self._model = SentenceTransformer(self._model_name)
                 logger.info(f"Loaded embedding model: {self._model_name}")
+            except ImportError:
+                _transformer_available = False
+                logger.warning("sentence-transformers is unavailable; semantic matching is disabled")
+                return None
             except Exception as e:
                 logger.error(f"Failed to load embedding model: {e}")
                 return None
@@ -129,32 +113,36 @@ class SemanticMatcher:
 
     def _cosine_similarity(self, a: list[float], b: list[float]) -> float:
         """Compute cosine similarity between two vectors."""
-        a_np = np.array(a)
-        b_np = np.array(b)
-        return float(np.dot(a_np, b_np) / (np.linalg.norm(a_np) * np.linalg.norm(b_np)))
+        denominator = math.sqrt(sum(value * value for value in a) * sum(value * value for value in b))
+        return sum(left * right for left, right in zip(a, b)) / denominator if denominator else 0.0
 
     def match_jobs_for_user(self, user_id: int, limit: int = 50, min_similarity: float = 0.3) -> list[dict]:
         """
         Find jobs matching user's resume using semantic similarity.
         Returns list of jobs with similarity scores.
         """
+        limit = max(1, min(int(limit), 100))
+        min_similarity = max(0.0, min(float(min_similarity), 1.0))
         # Get user's resume embedding
         with SessionLocal() as db:
             resume_embedding = db.get(ResumeEmbedding, user_id)
+        if not resume_embedding or not resume_embedding.embedding:
+            self.rebuild_resume_embedding(user_id)
+            with SessionLocal() as db:
+                resume_embedding = db.get(ResumeEmbedding, user_id)
             if not resume_embedding or not resume_embedding.embedding:
                 return []
 
-            # Get all job embeddings
+            # Get all job embeddings owned by this user
             job_embeddings = db.execute(
                 select(JobEmbedding, JobPosting)
                 .join(JobPosting, JobEmbedding.job_id == JobPosting.id)
-                .where(JobPosting.active == True)
+                .where(JobPosting.active == True, JobPosting.owner_id == int(user_id))
             ).all()
 
         if not job_embeddings:
             return []
 
-        user_emb = np.array(resume_embedding.embedding)
         results = []
 
         for job_emb, job in job_embeddings:
@@ -176,6 +164,16 @@ class SemanticMatcher:
                         "source": job.source,
                         "match_score": job.match_score,
                         "match_reasons": job.match_reasons,
+                        "evidence": job.evidence,
+                        "active": job.active,
+                        "verified_at": job.verified_at.isoformat() if job.verified_at else None,
+                        "created_at": job.created_at.isoformat() if job.created_at else None,
+                        "posted_at": job.posted_at.isoformat() if job.posted_at else None,
+                        "contact_id": job.contact_id,
+                        "salary_min": job.salary_min,
+                        "salary_max": job.salary_max,
+                        "salary_currency": job.salary_currency,
+                        "experience_level": job.experience_level,
                     },
                     "semantic_score": round(similarity * 100, 1),
                 })
@@ -184,23 +182,50 @@ class SemanticMatcher:
         results.sort(key=lambda x: x["semantic_score"], reverse=True)
         return results[:limit]
 
-    def find_similar_jobs(self, job_id: int, limit: int = 10) -> list[dict]:
-        """Find jobs similar to a given job using embeddings."""
+    def rebuild_resume_embedding(self, user_id: int) -> bool:
+        """Build the candidate embedding from the saved profile and parsed resume."""
         with SessionLocal() as db:
-            job_emb = db.get(JobEmbedding, job_id)
+            profile = db.get(StudentProfile, int(user_id))
+            resume = db.scalar(select(Resume).where(Resume.user_id == int(user_id)))
+            values = [
+                getattr(profile, field, "") if profile else ""
+                for field in ("full_name", "summary", "skills", "target_roles", "location")
+            ]
+            if resume and resume.content:
+                try:
+                    values.append(parse_resume(resume.content).raw_text)
+                except Exception:
+                    logger.info("Could not extract resume text for semantic matching", exc_info=True)
+        text = "\n".join(str(value).strip() for value in values if value and str(value).strip())
+        return self.store_resume_embedding(user_id, text) if text else False
+
+    def find_similar_jobs(self, job_id: int, limit: int = 10, owner_id: int | None = None) -> list[dict]:
+        """Find jobs similar to a given job using embeddings."""
+        limit = max(1, min(int(limit), 100))
+        with SessionLocal() as db:
+            conditions = [JobEmbedding.job_id == int(job_id)]
+            if owner_id is not None:
+                conditions.append(JobPosting.owner_id == int(owner_id))
+            job_emb = db.scalar(
+                select(JobEmbedding).join(JobPosting, JobEmbedding.job_id == JobPosting.id).where(*conditions)
+            )
             if not job_emb or not job_emb.embedding:
                 return []
+
+            # Get all job embeddings owned by this user
+            conditions = [JobPosting.id != job_id, JobPosting.active == True]
+            if owner_id is not None:
+                conditions.append(JobPosting.owner_id == int(owner_id))
 
             job_embeddings = db.execute(
                 select(JobEmbedding, JobPosting)
                 .join(JobPosting, JobEmbedding.job_id == JobPosting.id)
-                .where(JobPosting.id != job_id, JobPosting.active == True)
+                .where(*conditions)
             ).all()
 
         if not job_embeddings:
             return []
 
-        target_emb = np.array(job_emb.embedding)
         results = []
 
         for other_emb, job in job_embeddings:
@@ -220,12 +245,15 @@ class SemanticMatcher:
         results.sort(key=lambda x: x["semantic_score"], reverse=True)
         return results[:limit]
 
-    def rebuild_all_embeddings(self, batch_size: int = 100) -> dict:
+    def rebuild_all_embeddings(self, batch_size: int = 100, owner_id: int | None = None) -> dict:
         """Rebuild all job embeddings from job descriptions."""
         with SessionLocal() as db:
-            total_jobs = db.scalar(select(func.count(JobPosting.id)).where(JobPosting.active == True))
+            conditions = [JobPosting.active == True]
+            if owner_id is not None:
+                conditions.append(JobPosting.owner_id == int(owner_id))
+            total_jobs = db.scalar(select(func.count(JobPosting.id)).where(*conditions))
             jobs = db.scalars(
-                select(JobPosting).where(JobPosting.active == True)
+                select(JobPosting).where(*conditions)
             ).all()
 
         processed = 0
@@ -242,7 +270,9 @@ class SemanticMatcher:
             if (processed + failed) % batch_size == 0:
                 logger.info(f"Embedding progress: {processed + failed}/{total_jobs}")
 
-        return {"total": total_jobs, "processed": processed, "failed": failed}
+        resume_processed = self.rebuild_resume_embedding(owner_id) if owner_id is not None else False
+
+        return {"total": total_jobs, "processed": processed, "failed": failed, "resume_processed": resume_processed}
 
 
 # Global instance

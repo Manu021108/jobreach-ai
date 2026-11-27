@@ -22,10 +22,11 @@ import {
   ProgressBar,
   SectionHeading,
   StatusBadge,
+  SearchBar,
 } from "../components/ui";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { api, post } from "../lib/api";
-import { formatShortDate, parseEvidence, parseReasonList } from "../lib/format";
+import { formatShortDate, parseReasonList } from "../lib/format";
 
 const MIN_SIM_OPTIONS = [
   { value: "0", label: "Any similarity" },
@@ -48,6 +49,7 @@ export function SemanticMatch() {
   const [minScore, setMinScore] = useState("0.3");
   const [sort, setSort] = useState("score");
   const [rebuilding, setRebuilding] = useState(false);
+  const [matchingId, setMatchingId] = useState(null);
   const [detail, setDetail] = useState(null);
 
   const load = useCallback(async () => {
@@ -91,18 +93,56 @@ export function SemanticMatch() {
   const scored = jobs.filter((job) => job.semantic_score != null);
   const average = scored.length ? Math.round(scored.reduce((sum, job) => sum + job.semantic_score, 0) / scored.length) : 0;
   const strong = jobs.filter((job) => (job.semantic_score || 0) >= 75).length;
+  const best = scored[0];
+
+  const matchedSkills = useMemo(() => {
+    if (!settings?.skills) return [];
+    const skills = String(settings.skills).split(",").map((s) => s.trim()).filter(Boolean);
+    const term = query.trim().toLowerCase();
+    if (!term) return skills.slice(0, 6);
+    return skills.filter((s) => s.toLowerCase().includes(term)).slice(0, 6);
+  }, [settings?.skills, query]);
 
   const rebuildEmbeddings = async () => {
     setRebuilding(true);
     try {
       const result = await post("/admin/rebuild-embeddings", {});
-      notify(`Embeddings rebuilt: ${result.processed} processed, ${result.failed} failed.`);
+      notify(`Embeddings rebuilt: ${result.processed || 0} processed, ${result.failed || 0} failed.`);
       await load();
     } catch (error) {
       notify(error.message, "error");
     } finally {
       setRebuilding(false);
     }
+  };
+
+  const handleMatch = async (job) => {
+    const target = job?.job || job;
+    setMatchingId(target.id);
+    try {
+      const result = await post(`/jobs/${target.id}/match`, {});
+      setJobs((current) => current.map((item) => item.job.id === target.id ? { ...item, job: result.job } : item));
+      setDetail((current) => current?.job?.id === target.id ? { ...current, job: result.job } : current);
+      notify(`Match score updated to ${result.score}.`);
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setMatchingId(null);
+    }
+  };
+
+  const handleDraft = (job) => {
+    if (!job.job.contact_id) {
+      notify("Create a contact for this company before generating an outreach draft.", "error");
+      return;
+    }
+    post(`/jobs/${job.job.id}/generate`, {}).then((result) => {
+      refresh();
+      notify("AI draft created. Review it before approval.");
+      window.location.href = `/studio?contact=${job.job.contact_id}&draft=${result.id}`;
+    }).catch((error) => {
+      notify(error.message, "error");
+    });
   };
 
   return (
@@ -128,7 +168,7 @@ export function SemanticMatch() {
               <div><strong>{settings?.sender_name || "Your profile"}</strong><span>{settings?.target_roles || "Add your target roles"}</span></div>
             </div>
             <div className="profile-score">
-              <ProgressBar value={completeness} size={108} />
+              <ProgressBar value={completeness} />
               <div><strong>Profile completeness</strong><span>{completeness}%</span><small>Complete your profile for better semantic matches.</small></div>
             </div>
             <div className="tag-row">
@@ -148,7 +188,7 @@ export function SemanticMatch() {
                 <span>Top opportunity</span>
                 <strong>{best.job.title}</strong>
                 <small>{best.job.company_name}</small>
-                <StatusBadge status={`${best.semantic_score} SEMANTIC`} />
+                <StatusBadge status={`${Math.round(best.semantic_score || 0)} SEMANTIC`} />
               </div>
             ) : null}
           </GlassCard>
@@ -202,22 +242,10 @@ export function SemanticMatch() {
                 <JobCard
                   key={job.job.id}
                   job={job.job}
-                  onOpen={setDetail}
-                  onMatch={() => notify("Semantic match doesn't need keyword re-scoring", "info")}
-                  onDraft={() => {
-                    if (!job.job.contact_id) {
-                      notify("Create a contact for this company before generating an outreach draft.", "error");
-                      return;
-                    }
-                    post(`/jobs/${job.job.id}/generate`, {}).then((result) => {
-                      refresh();
-                      notify("AI draft created. Review it before approval.");
-                      window.location.href = `/studio?contact=${job.job.contact_id}&draft=${result.id}`;
-                    }).catch((error) => {
-                      notify(error.message, "error");
-                    });
-                  }}
-                  matching={false}
+                  onOpen={(selectedJob) => setDetail({ job: selectedJob, semantic_score: job.semantic_score })}
+                  onMatch={() => handleMatch(job)}
+                  onDraft={() => handleDraft(job)}
+                  matching={matchingId === job.job.id}
                   drafting={false}
                   semanticScore={job.semantic_score}
                 />
@@ -249,7 +277,7 @@ export function SemanticMatch() {
         footer={(
           <>
             <Button variant="ghost" onClick={() => setDetail(null)}>Close</Button>
-            <Button variant="secondary" icon={Target} loading={false} onClick={() => handleMatch(detail)}>Run keyword match</Button>
+            <Button variant="secondary" icon={Target} loading={matchingId === detail?.job?.id} onClick={() => handleMatch(detail)}>Run keyword match</Button>
             {detail?.job?.contact_id ? <Button icon={Sparkles} loading={false} onClick={() => handleDraft(detail)}>Create draft</Button> : null}
           </>
         )}

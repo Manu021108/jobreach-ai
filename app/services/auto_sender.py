@@ -10,14 +10,14 @@ from sqlalchemy.orm import joinedload
 from app.config import settings
 from app.db.models import Campaign, CampaignContact, EmailDraft, OutreachEvent, User
 from app.db.session import SessionLocal
-from app.services import audit, campaign as campaign_service
+from app.services import audit, campaign as campaign_service, deliverability as deliverability_service
 from app.services import compliance, gmail_tokens, profile_service
 from app.services.gmail_service import GmailService
 from app.services.outreach import latest_sent_at, mark_sent, sent_today_count
 
 
 logger = logging.getLogger(__name__)
-BLOCKED_STATUSES = {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED"}
+BLOCKED_STATUSES = {"SENT", "REPLIED", "OPTED_OUT", "NOT_INTERESTED", "ARCHIVED", "BOUNCED"}
 
 
 def _as_utc(value):
@@ -222,6 +222,7 @@ def reconcile_stale_sending(owner_id, now=None, reconcile=None):
             .where(
                 CampaignContact.state == "SENDING",
                 Campaign.status == "RUNNING",
+                Campaign.user_id == int(owner_id),
                 or_(
                     CampaignContact.reserved_at.is_(None),
                     CampaignContact.reserved_at <= cutoff,
@@ -449,6 +450,21 @@ def run_once(now=None):
             message=str(exc)[:200],
         )
     resume.unlink(missing_ok=True)
+
+    try:
+        sender_email = gmail_tokens.connection_status(owner_id).get("email") or ""
+        sender_domain = sender_email.split("@")[-1].lower() if "@" in sender_email else ""
+        deliverability_service.record_send(
+            email_draft_id=draft_id,
+            contact_id=entry.contact_id,
+            campaign_id=campaign_id,
+            user_id=owner_id,
+            recipient_email=email,
+            sender_domain=sender_domain,
+            smtp_response=str(response),
+        )
+    except Exception:
+        logger.exception("Could not record deliverability tracking event for draft %s", draft_id)
 
     try:
         _finalize_sent(

@@ -13,7 +13,7 @@ from app.utils import website_from_email
 
 CONTACT_STATUSES = frozenset({
     "PENDING", "DRAFTED", "SENT", "REPLIED", "FAILED",
-    "NOT_INTERESTED", "OPTED_OUT", "ARCHIVED",
+    "NOT_INTERESTED", "OPTED_OUT", "ARCHIVED", "BOUNCED",
 })
 
 _CONTACT_SEARCH_COLUMNS = (

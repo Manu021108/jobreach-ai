@@ -39,6 +39,8 @@ copy .env.example .env  # Windows
 # cp .env.example .env  # macOS/Linux
 ```
 
+Before the first launch, replace the `AUTH_SECRET_KEY` example value in `.env` with a unique secret of at least 32 characters. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`; the app will refuse to start with the placeholder.
+
 After starting the app, register and verify your account, then complete the in-app onboarding with your student profile and PDF resume. Profile details and resumes are stored per user in the application database and can be edited any time in Settings; no `.env` editing is needed. Never commit `.env` or OAuth credentials.
 
 ## 3. Gmail API OAuth setup
@@ -48,8 +50,9 @@ After starting the app, register and verify your account, then complete the in-a
 3. Configure Google Auth Platform / OAuth consent screen. For a personal project, configure the appropriate external/test-user settings if required and add each Gmail account as a test user while the app is in testing.
 4. Create an OAuth Client ID with application type **Web application**. Add `http://127.0.0.1:8000/api/gmail/oauth/callback` to **Authorized redirect URIs** (change the host/port if you change `GMAIL_OAUTH_REDIRECT_URI`).
 5. Download the client JSON and save it as `credentials/client_secret.json`.
-6. Set `GMAIL_TOKEN_ENCRYPTION_KEY` (or `AUTH_SECRET_KEY`) in `.env` to a long random value. Changing it later makes existing tokens unreadable, so affected users must reconnect.
-7. Start the app, sign in, and choose **Connect Gmail** in Settings. Google redirects back to the app and Settings shows the connected Google account.
+6. Set `AUTH_SECRET_KEY` in `.env` to a unique random value at least 32 characters long. Generate one with `python -c "import secrets; print(secrets.token_urlsafe(48))"`. The app will refuse to start with the example placeholder.
+7. Optionally set a separate `GMAIL_TOKEN_ENCRYPTION_KEY` to encrypt Gmail credentials independently. Changing that key later makes existing Gmail tokens unreadable, so affected users must reconnect.
+8. Start the app, sign in, and choose **Connect Gmail** in Settings. Google redirects back to the app and Settings shows the connected Google account.
 
 The app requests `gmail.send` and `gmail.readonly` to send mail and optionally inspect inbox messages for replies. Each user's OAuth credentials are encrypted in the application database and are never written to a shared token file. Access tokens are refreshed automatically; if Google revokes access, Settings shows **Reconnect needed**. If you change scopes, disconnect and authorize again. Google may require OAuth verification for broader/public distribution; do not distribute your client secret or encryption key.
 
@@ -134,6 +137,8 @@ celery -A app.services.worker:celery_app beat --loglevel=info
 ```
 
 Set `CELERY_BROKER_URL` and `CELERY_RESULT_BACKEND` in `.env` to a Redis instance reachable by the API host and workers. For local debugging only, `CELERY_TASK_ALWAYS_EAGER=true` runs submitted tasks in-process without Redis; never use it in production. `CELERY_TASK_TIME_LIMIT` bounds a single task run. If Redis, the worker, or Beat is not running, manual API actions still work, but scheduled auto-send, follow-up drafts, and job-discovery alerts will not run.
+
+Set `RATE_LIMIT_STORAGE_URI` to a shared Redis database for multi-worker deployments so authentication limits are consistent across API processes. It defaults to `memory://` for a single-process local setup.
 
 ## 4.2 Data services (PostgreSQL)
 

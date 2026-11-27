@@ -13,6 +13,7 @@ from app.services import auth as auth_service
 from app.services import billing as billing_service
 from app.services import gmail_tokens, hr_database
 from app.services import outreach as outreach_service
+from conftest import CsrfTestClient
 from app.services import profile_service
 
 
@@ -31,7 +32,7 @@ def client_factory(monkeypatch):
     monkeypatch.setattr(hr_database, "total_count", lambda: 0)
     monkeypatch.setattr(hr_database, "verified_count", lambda: 0)
     monkeypatch.setattr(profile_service, "claim_legacy_resume", lambda user_id: None)
-    return lambda: TestClient(main.app)
+    return lambda: CsrfTestClient(main.app)
 
 
 def _signup(client, name, email):

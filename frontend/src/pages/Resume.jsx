@@ -208,7 +208,7 @@ export function Resume() {
                     </div>
                     <div className="parsed-value">
                       {parsedData.experience_years} year{parsedData.experience_years !== 1 ? "s" : ""}
-                      {parsedData.experience_level ? ` · {parsedData.experience_level}` : ""}
+                      {parsedData.experience_level ? ` · ${parsedData.experience_level}` : ""}
                     </div>
                   </div>
                 ) : null}
@@ -298,7 +298,7 @@ export function Resume() {
                   </div>
                   <div className="parsed-value">
                     {parsedData.experience_years} year{parsedData.experience_years !== 1 ? "s" : ""}
-                    {parsedData.experience_level ? ` · {parsedData.experience_level}` : ""}
+                    {parsedData.experience_level ? ` · ${parsedData.experience_level}` : ""}
                   </div>
                 </div>
               ) : null}
