@@ -1,9 +1,15 @@
 from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import secrets
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from sqlalchemy import select
 
 from app.config import settings
-from app.db.models import Entitlement, PaymentOrder, ProcessedWebhookEvent
+from app.db.models import Entitlement, PaymentOrder, ProcessedWebhookEvent, YoupiPaymentOrder
 from app.db.session import SessionLocal
 
 
@@ -87,6 +93,14 @@ def latest_order(user_id):
         order = db.scalar(
             select(PaymentOrder).where(PaymentOrder.user_id == int(user_id)).order_by(PaymentOrder.created_at.desc())
         )
+        youpi_order = db.scalar(
+            select(YoupiPaymentOrder).where(YoupiPaymentOrder.user_id == int(user_id)).order_by(YoupiPaymentOrder.created_at.desc())
+        )
+    if youpi_order and (not order or youpi_order.created_at > order.created_at):
+        order = youpi_order
+        provider = "youpi"
+    else:
+        provider = "stripe"
     if not order:
         return None
     return {
@@ -94,7 +108,121 @@ def latest_order(user_id):
         "amount_total": order.amount_total,
         "currency": order.currency,
         "paid_at": order.paid_at.isoformat() if order.paid_at else None,
+        "provider": provider,
     }
+
+
+def create_youpi_checkout(user_id, email, name=""):
+    if not settings.youpi_enabled or not settings.youpi_api_url or not settings.youpi_merchant_id:
+        raise BillingError("YouPI payments are not configured.")
+    if has_entitlement(user_id):
+        raise BillingError("The database is already unlocked.")
+    order_id = f"JR-{int(user_id)}-{secrets.token_urlsafe(18)}"
+    amount_paise = int(settings.stripe_unlock_amount)
+    with SessionLocal() as db:
+        db.add(YoupiPaymentOrder(order_id=order_id, user_id=int(user_id), amount_total=amount_paise,
+                                 currency="INR", status="creating"))
+        db.commit()
+    payload = {
+        "orderId": order_id,
+        "amount": f"{amount_paise / 100:.2f}",
+        "currency": "INR",
+        "customer": {"name": name or "JobReach customer", "email": email},
+        "description": "JobReach AI HR Database Unlock",
+        "returnUrl": f"{settings.frontend_url.rstrip('/')}/unlock?youpi=return&order_id={order_id}",
+        "metadata": {"purpose": HR_DATABASE, "user_id": str(int(user_id))},
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request = Request(
+        f"{settings.youpi_api_url.rstrip('/')}/api/v1/payments", data=body, method="POST",
+        headers={"Content-Type": "application/json", "X-Merchant-Id": settings.youpi_merchant_id,
+                 "Idempotency-Key": order_id},
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+        with SessionLocal() as db:
+            order = db.scalar(select(YoupiPaymentOrder).where(YoupiPaymentOrder.order_id == order_id))
+            if order and order.status == "creating":
+                order.status = "failed"
+                db.commit()
+        raise BillingError("YouPI could not create a checkout session. Please try again.") from exc
+    if not isinstance(result, dict):
+        result = {}
+    checkout_url = result.get("checkoutUrl")
+    payment_id = result.get("paymentId")
+    if (not isinstance(checkout_url, str) or not checkout_url.startswith(("https://", "http://"))
+            or not payment_id or result.get("orderId") != order_id):
+        with SessionLocal() as db:
+            order = db.scalar(select(YoupiPaymentOrder).where(YoupiPaymentOrder.order_id == order_id))
+            if order and order.status == "creating":
+                order.status = "failed"
+                db.commit()
+        raise BillingError("YouPI returned an invalid checkout response.")
+    with SessionLocal() as db:
+        order = db.scalar(select(YoupiPaymentOrder).where(YoupiPaymentOrder.order_id == order_id))
+        if not order:
+            raise BillingError("YouPI order could not be saved.")
+        order.payment_id = str(payment_id)
+        order.status = "pending"
+        db.commit()
+    return {"url": checkout_url, "order_id": order_id}
+
+
+def handle_youpi_webhook(payload, signature_header):
+    if not settings.youpi_enabled or not settings.youpi_webhook_secret:
+        raise BillingError("YouPI webhook verification is not configured.")
+    signature = (signature_header or "").strip()
+    if signature.lower().startswith("sha256="):
+        signature = signature[7:]
+    expected = hmac.new(settings.youpi_webhook_secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    if not signature or not hmac.compare_digest(expected, signature.lower()):
+        raise PaymentVerificationError("Invalid YouPI webhook signature.")
+    try:
+        event = json.loads(payload)
+    except (TypeError, ValueError) as exc:
+        raise PaymentVerificationError("Invalid YouPI webhook payload.") from exc
+    if not isinstance(event, dict):
+        raise PaymentVerificationError("Invalid YouPI webhook payload.")
+    event_type = str(event.get("event") or "")
+    order_id = str(event.get("orderId") or "")
+    if not order_id:
+        return {"ignored": True, "reason": "missing order id"}
+    # No browser return, generic SUCCESS, or observer event is settlement proof.
+    dedupe_id = "youpi:" + hashlib.sha256(payload).hexdigest()
+    with SessionLocal() as db:
+        if db.get(ProcessedWebhookEvent, dedupe_id):
+            return {"duplicate": True, "type": event_type}
+        order = db.scalar(select(YoupiPaymentOrder).where(YoupiPaymentOrder.order_id == order_id))
+        if order and event_type == "RECONCILED" and event.get("method") == "UPI" and event.get("settlementState") == "RECONCILED":
+            amount_paise = event.get("amountPaise")
+            try:
+                amount_paise = int(amount_paise)
+            except (TypeError, ValueError):
+                amount_paise = -1
+            event_payment_id = str(event.get("paymentId") or "")
+            if ((not order.payment_id or event_payment_id == str(order.payment_id))
+                    and amount_paise == order.amount_total
+                    and str(event.get("currency") or "").upper() == "INR"):
+                now = datetime.now(timezone.utc)
+                order.status = "paid"
+                order.payment_id = event_payment_id or order.payment_id
+                order.paid_at = now
+                entitlement = db.scalar(select(Entitlement).where(
+                    Entitlement.user_id == order.user_id, Entitlement.kind == HR_DATABASE
+                ))
+                if not entitlement:
+                    entitlement = Entitlement(user_id=order.user_id, kind=HR_DATABASE)
+                    db.add(entitlement)
+                entitlement.active = True
+                entitlement.order_id = None
+                entitlement.revoked_at = None
+        elif order and event_type in {"FAILED", "EXPIRED", "CANCELLED", "MANUAL_REVIEW"}:
+            order.status = event_type.lower()
+        db.add(ProcessedWebhookEvent(event_id=dedupe_id, event_type=f"youpi:{event_type}"))
+        db.commit()
+    return {"processed": True, "type": event_type}
 
 
 def create_checkout_session(user_id, email, idempotency_key: str | None = None):

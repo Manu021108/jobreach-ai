@@ -98,7 +98,7 @@ class CSRFMiddleware(BaseHTTPMiddleware):
         path = request.url.path
 
         # Public POST endpoints that must not require CSRF (signed/verified separately)
-        if path in {"/api/billing/webhook", "/api/unsubscribe"}:
+        if path in {"/api/billing/webhook", "/api/billing/youpi/webhook", "/api/unsubscribe"}:
             return await call_next(request)
 
         # Skip CSRF for auth endpoints and job discovery on initial request (no cookie yet)
@@ -1171,6 +1171,27 @@ def billing_checkout(user: User = Depends(get_current_user)):
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 
+@app.post("/api/billing/youpi/checkout")
+def billing_youpi_checkout(user: User = Depends(get_current_user)):
+    try:
+        return billing_service.create_youpi_checkout(user.id, user.email, user.name)
+    except billing_service.BillingError as exc:
+        status_code = 409 if "already" in str(exc).lower() else 503
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+
+
+@app.post("/api/billing/youpi/webhook")
+async def billing_youpi_webhook(request: Request):
+    payload = await request.body()
+    signature = request.headers.get("x-gateway-signature", "")
+    try:
+        return billing_service.handle_youpi_webhook(payload, signature)
+    except billing_service.PaymentVerificationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except billing_service.BillingError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/billing/free-unlock")
 def billing_free_unlock(user: User = Depends(get_current_user)):
     if not settings.allow_free_unlock:
@@ -1201,6 +1222,7 @@ def billing_entitlement(user: User = Depends(get_current_user)):
         "amount_total": settings.stripe_unlock_amount,
         "currency": settings.stripe_unlock_currency.upper(),
         "free_unlock_enabled": settings.allow_free_unlock,
+        "youpi_enabled": bool(settings.youpi_enabled and settings.youpi_api_url and settings.youpi_merchant_id and settings.youpi_webhook_secret),
     }
 
 

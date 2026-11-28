@@ -39,6 +39,7 @@ export function Unlock() {
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
+  const [youpiUnlocking, setYoupiUnlocking] = useState(false);
   const [freeUnlocking, setFreeUnlocking] = useState(false);
 
   const unlocked = Boolean(data?.unlocked ?? billing?.unlocked);
@@ -76,6 +77,15 @@ export function Unlock() {
     if (!unlocked) setData(hrDatabase);
   }, [hrDatabase, unlocked]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("youpi") === "return") {
+      notify("Checkout returned. Access updates after YouPI confirms settlement.");
+      refresh();
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, [notify, refresh]);
+
   const unlock = async () => {
     setUnlocking(true);
     try {
@@ -98,6 +108,19 @@ export function Unlock() {
       notify(error.message, "error");
     } finally {
       setFreeUnlocking(false);
+    }
+  };
+
+  const unlockWithYoupi = async () => {
+    setYoupiUnlocking(true);
+    try {
+      const result = await post("/billing/youpi/checkout", {});
+      if (result?.url) window.location.href = result.url;
+      else throw new Error("YouPI did not return a checkout link.");
+    } catch (error) {
+      notify(error.message, "error");
+    } finally {
+      setYoupiUnlocking(false);
     }
   };
 
@@ -183,6 +206,9 @@ export function Unlock() {
             </div>
             <div className="unlock-cta">
               <Button icon={LockKeyhole} loading={unlocking} onClick={unlock}>Unlock for {price}</Button>
+              {billing?.youpi_enabled ? (
+                <Button variant="secondary" icon={LockKeyhole} loading={youpiUnlocking} onClick={unlockWithYoupi}>Pay with YouPI</Button>
+              ) : null}
               {freeUnlockEnabled ? (
                 <Button variant="secondary" icon={KeyRound} loading={freeUnlocking} onClick={unlockFree}>
                   Unlock all emails free

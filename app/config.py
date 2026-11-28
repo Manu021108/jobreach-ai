@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     stripe_price_id: str = ""
     stripe_unlock_amount: int = Field(default=29900, ge=50)
     stripe_unlock_currency: str = "inr"
+    youpi_enabled: bool = False
+    youpi_api_url: str = ""
+    youpi_merchant_id: str = ""
+    youpi_webhook_secret: str = ""
     allow_free_unlock: bool = False
     hr_database_file: str = "data/hr_database.csv"
     job_discovery_enabled: bool = True

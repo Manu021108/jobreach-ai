@@ -132,6 +132,15 @@ export function Settings() {
     }
   };
 
+  const unlockDatabaseWithYoupi = async () => {
+    try {
+      const result = await post("/billing/youpi/checkout", {});
+      if (result?.url) window.location.href = result.url;
+    } catch (error) {
+      notify(error.message, "error");
+    }
+  };
+
   const unlockDatabaseFree = async () => {
     setFreeUnlocking(true);
     try {
@@ -368,6 +377,7 @@ export function Settings() {
                           <Button variant="secondary" size="sm" icon={KeyRound} loading={freeUnlocking} onClick={unlockDatabaseFree}>Free access</Button>
                         ) : null}
                         <Button size="sm" icon={LockKeyhole} onClick={unlockDatabase}>Unlock database</Button>
+                        {billing?.youpi_enabled ? <Button variant="secondary" size="sm" icon={LockKeyhole} onClick={unlockDatabaseWithYoupi}>Pay with YouPI</Button> : null}
                       </div>
                     </div>
                   ) : (

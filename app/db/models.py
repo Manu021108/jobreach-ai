@@ -102,6 +102,20 @@ class PaymentOrder(Base):
     user: Mapped["User"] = relationship()
 
 
+class YoupiPaymentOrder(Base):
+    __tablename__ = "youpi_payment_orders"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
+    payment_id: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    amount_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(10), default="INR")
+    status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Entitlement(Base):
     __tablename__ = "entitlements"
     __table_args__ = (UniqueConstraint("user_id", "kind", name="uq_entitlement_user_kind"),)
