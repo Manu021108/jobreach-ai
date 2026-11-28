@@ -55,6 +55,7 @@ export function Studio() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
+  const newDraftMode = useRef(false);
   const [hydratedContact, setHydratedContact] = useState(null);
   const [selectedContactId, setSelectedContactId] = useState(null);
   const [selectedDraftId, setSelectedDraftId] = useState(null);
@@ -115,6 +116,7 @@ export function Studio() {
           }
           if (cancelled) return;
           if (contact) {
+            newDraftMode.current = false;
             setSelectedContactId(contact.id);
             setHydratedContact(contact);
           }
@@ -134,6 +136,7 @@ export function Studio() {
         }
         if (cancelled) return;
         if (contact) {
+          newDraftMode.current = false;
           setSelectedContactId(requestedContact);
           setHydratedContact(contact);
           const latest = drafts.find((draft) => draft.contact_id === requestedContact);
@@ -154,7 +157,7 @@ export function Studio() {
   );
 
   useEffect(() => {
-    if (!selectedContactId) return;
+    if (!selectedContactId || newDraftMode.current) return;
     if (selectedDraftId && contactDrafts.some((draft) => draft.id === selectedDraftId)) return;
     const latest = contactDrafts[0];
     setSelectedDraftId(latest?.id || null);
@@ -190,14 +193,16 @@ export function Studio() {
   }, [selectedDraft, selectedContactId]);
 
   const selectContact = (contact) => {
+    newDraftMode.current = false;
     setSelectedContactId(contact.id);
     setHydratedContact(contact);
-    setSelectedDraftId(null);
+    setSelectedDraftId(drafts.find((draft) => draft.contact_id === contact.id)?.id || null);
     setSubject("");
     setBody("");
   };
 
   const newDraft = () => {
+    newDraftMode.current = true;
     setSelectedDraftId(null);
     setSubject("");
     setBody("");
@@ -205,6 +210,7 @@ export function Studio() {
 
   const handleGenerate = async () => {
     if (!selectedContact) return;
+    newDraftMode.current = true;
     setGenerating(true);
     try {
       const result = await post(`/contacts/${selectedContact.id}/generate`, {
@@ -238,7 +244,10 @@ export function Studio() {
         () => post(`/contacts/${selectedContact.id}/drafts`, { subject, body }),
         "Draft saved to your queue.",
       );
-      if (result?.id) setSelectedDraftId(result.id);
+      if (result?.id) {
+        newDraftMode.current = false;
+        setSelectedDraftId(result.id);
+      }
     }
   };
 
@@ -330,16 +339,19 @@ export function Studio() {
         description="Generate a thoughtful first draft, add your judgment, then approve and send with confidence."
         actions={(
           <>
-            <Button variant="secondary" icon={PenLine} onClick={newDraft}>New draft</Button>
-            <Button variant="secondary" icon={Eye} loading={previewLoading} onClick={handlePreview} disabled={!selectedDraftId}>Preview</Button>
-            <Button icon={Save} loading={busy} onClick={handleSave} disabled={!selectedContact}>Save draft</Button>
+            <Button variant="secondary" size="sm" icon={PenLine} onClick={newDraft} disabled={!selectedContact}>New draft</Button>
+            <Button variant="secondary" size="sm" icon={Eye} loading={previewLoading} onClick={handlePreview} disabled={!selectedDraftId}>Preview</Button>
+            <Button variant="secondary" size="sm" icon={Save} loading={busy} onClick={handleSave} disabled={!selectedContact}>Save draft</Button>
           </>
         )}
       />
 
       <div className="studio-layout">
         <GlassCard className="studio-contacts">
-          <SectionHeading title="Recipients" description={`${contactsPage.total || 0} eligible contacts`} />
+          <div className="studio-panel-intro">
+            <span className="studio-step">01 · RECIPIENT</span>
+            <SectionHeading title="Choose who to reach" description={`${contactsPage.total || 0} eligible contacts`} />
+          </div>
           <SearchBar value={search} onChange={setSearch} placeholder="Find a contact..." />
           <div className="studio-contact-list">
             {contactsLoading ? <LoadingSkeleton rows={5} /> : contacts.length ? contacts.map((contact) => (
@@ -372,7 +384,7 @@ export function Studio() {
                 type="button"
                 key={draft.id}
                 className={`queue-item ${selectedDraftId === draft.id ? "active" : ""}`.trim()}
-                onClick={() => setSelectedDraftId(draft.id)}
+                onClick={() => { newDraftMode.current = false; setSelectedDraftId(draft.id); }}
               >
                 <span className="queue-dot" />
                 <span><strong>{draft.subject || "Untitled draft"}</strong><small>{formatDate(draft.created_at, { hour: undefined, minute: undefined })}</small></span>
@@ -385,70 +397,81 @@ export function Studio() {
         <GlassCard className="composer-card">
           {selectedContact ? (
             <>
-              <div className="composer-head">
-                <div className="composer-recipient">
-                  <Avatar name={selectedContact.company_name} />
-                  <div>
-                    <strong>{selectedContact.company_name}</strong>
-                    <span>{selectedContact.hr_name || "Hiring Team"} · {selectedContact.email}</span>
+              <div className="composer-content">
+                <div className="studio-step composer-step">02 · WRITE YOUR EMAIL</div>
+                <div className="composer-head">
+                  <div className="composer-recipient">
+                    <Avatar name={selectedContact.company_name} />
+                    <div>
+                      <strong>{selectedContact.company_name}</strong>
+                      <span>{selectedContact.hr_name || "Hiring Team"} · {selectedContact.email}</span>
+                    </div>
+                  </div>
+                  <div className="composer-status">
+                    <StatusBadge status={selectedContact.status} />
+                    {dirty ? <span className="dirty-pill">Unsaved changes</span> : null}
                   </div>
                 </div>
-                <div className="composer-status">
-                  <StatusBadge status={selectedContact.status} />
-                  {dirty ? <span className="dirty-pill">Unsaved changes</span> : null}
+
+                <div className="mode-row">
+                  <span className="mode-row-label">Email type</span>
+                  {generationModes.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className={`mode-chip ${mode === item.id ? "active" : ""}`.trim()}
+                        onClick={() => setMode(item.id)}
+                      >
+                        <Icon size={14} /> {item.label}
+                      </button>
+                    );
+                  })}
                 </div>
+
+                <label className="composer-field">
+                  <span>Subject line</span>
+                  <input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="A concise, personal subject line" maxLength={500} />
+                </label>
+
+                <label className="composer-field grow">
+                  <span>Your message</span>
+                  <textarea value={body} onChange={(event) => setBody(event.target.value)} placeholder="Write a thoughtful message, or generate a first draft with AI..." maxLength={50000} />
+                  <small>{wordCount.toLocaleString()} words · {body.length.toLocaleString()} / 50,000 characters</small>
+                  <div className="personalization-row">
+                    {personalization.map((item) => (
+                      <span className={item.present ? "present" : ""} key={item.label}>
+                        <Check size={12} /> {item.label}
+                      </span>
+                    ))}
+                  </div>
+                </label>
               </div>
 
-              <div className="mode-row">
-                {generationModes.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <button
-                      type="button"
-                      key={item.id}
-                      className={`mode-chip ${mode === item.id ? "active" : ""}`.trim()}
-                      onClick={() => setMode(item.id)}
-                    >
-                      <Icon size={14} /> {item.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <label className="composer-field">
-                <span>Subject</span>
-                <input value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="A concise, personal subject line" maxLength={500} />
-              </label>
-
-              <label className="composer-field grow">
-                <span>Message</span>
-                <textarea value={body} onChange={(event) => setBody(event.target.value)} placeholder="Write a thoughtful message, or generate a first draft with AI..." maxLength={50000} />
-                <small>{wordCount.toLocaleString()} words · {body.length.toLocaleString()} / 50,000 characters</small>
-                <div className="personalization-row">
-                  {personalization.map((item) => (
-                    <span className={item.present ? "present" : ""} key={item.label}>
-                      <Check size={12} /> {item.label}
-                    </span>
-                  ))}
-                </div>
-              </label>
-
-              <div className="composer-actions">
-                <Button variant="secondary" icon={Sparkles} loading={generating} onClick={handleGenerate} disabled={isSent || selectedContact.opted_out}>
-                  {body ? "Regenerate" : "Generate with AI"}
-                </Button>
-                <div className="composer-action-right">
-                  <Button variant="ghost" icon={Save} loading={busy} onClick={handleSave}>Save</Button>
-                  <Button variant="secondary" icon={CheckCircle2} loading={busy} onClick={handleApprove} disabled={!selectedDraftId || isApproved || dirty}>
-                    {isApproved ? "Approved" : "Approve"}
+              <div className="composer-footer">
+                <div className="composer-actions">
+                  <Button variant="secondary" icon={Sparkles} loading={generating} onClick={handleGenerate} disabled={isSent || selectedContact.opted_out}>
+                    {body ? "Regenerate" : "Generate with AI"}
                   </Button>
-                  <Button icon={Send} onClick={openSend} disabled={!isApproved || isSent || selectedContact.opted_out}>Send email</Button>
+                  <div className="composer-action-right">
+                    <Button variant="secondary" icon={CheckCircle2} loading={busy} onClick={handleApprove} disabled={!selectedDraftId || isApproved || dirty}>
+                      {isApproved ? "Approved" : "Approve"}
+                    </Button>
+                    <Button icon={Send} onClick={openSend} disabled={!isApproved || isSent || selectedContact.opted_out}>Send email</Button>
+                  </div>
                 </div>
+                {isApproved ? <div className="approval-note"><ShieldCheck size={15} /> Approved. Preview the exact email and confirm the recipient before sending.</div> : null}
               </div>
-              {isApproved ? <div className="approval-note"><ShieldCheck size={15} /> Approved. Preview the exact email and confirm the recipient before sending.</div> : null}
             </>
           ) : (
-            <EmptyState icon={Mail} title="Choose a recipient" description="Select a company from the left to start a thoughtful outreach draft." />
+            <div className="studio-welcome">
+              <span className="studio-welcome-icon"><Mail size={24} /></span>
+              <span className="studio-step">YOUR NEXT CONVERSATION STARTS HERE</span>
+              <h2>Write a thoughtful first email</h2>
+              <p>Choose an eligible contact to create a personal draft grounded in your resume and company context.</p>
+              <div className="studio-welcome-flow"><span>Choose a recipient</span><i /><span>Draft with AI</span><i /><span>Review & send</span></div>
+            </div>
           )}
         </GlassCard>
 

@@ -47,8 +47,9 @@ export function Sidebar({ mobileOpen, onClose }) {
                     className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`.trim()}
                     onClick={onClose}
                     title={collapsed ? item.label : undefined}
+                    aria-label={collapsed ? item.label : undefined}
                   >
-                    <span className="nav-icon"><Icon size={17} /></span>
+                    <span className="nav-icon"><Icon size={19} /></span>
                     <span className="nav-label">{item.label}</span>
                     {item.id === "inbox" ? <span className="nav-dot" /> : null}
                   </NavLink>
@@ -59,11 +60,17 @@ export function Sidebar({ mobileOpen, onClose }) {
         </nav>
 
         <div className="sidebar-bottom">
-          <NavLink to="/settings" className="sidebar-settings" onClick={onClose} title="Profile & settings">
-            <Settings size={17} />
+          <NavLink
+            to="/settings"
+            className="sidebar-settings"
+            onClick={onClose}
+            title={collapsed ? "Profile & settings" : undefined}
+            aria-label={collapsed ? "Profile & settings" : undefined}
+          >
+            <Settings size={19} />
             <span>Profile & settings</span>
           </NavLink>
-          <div className="sidebar-profile">
+          <div className="sidebar-profile" title={collapsed ? (user?.name || user?.email || "Your workspace") : undefined}>
             <span className="profile-avatar">{initials(user?.name || user?.email)}</span>
             <span className="profile-copy">
               <strong>{user?.name || "Your workspace"}</strong>

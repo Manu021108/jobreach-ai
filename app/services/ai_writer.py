@@ -1,7 +1,13 @@
 import json
+import logging
 import re
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
 from openai import OpenAI
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 # Prompt injection prevention: sanitize user-controlled inputs
 _INJECTION_PATTERNS = [
@@ -227,7 +233,7 @@ def _has_structure(body):
     bullets = [line for line in lines[fit_index + 1:] if line.startswith("- ")]
     if len(bullets) < 3:
         return False
-    signoff_index = next((index for index, line in enumerate(lines) if line.lower().startswith("best regards")), None)
+    signoff_index = next((index for index, line in enumerate(lines) if re.match(r"^\s*best regards,?\s*$", line, re.IGNORECASE)), None)
     if signoff_index is None:
         return False
     bullet_end = max(index for index, line in enumerate(lines) if line.startswith("- "))
@@ -236,11 +242,189 @@ def _has_structure(body):
     return True
 
 
+def _parse_ai_response(raw):
+    text = str(raw or "").strip()
+    text = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text, flags=re.IGNORECASE)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise
+        data = json.loads(text[start:end + 1])
+    if not isinstance(data, dict):
+        raise ValueError("AI response must be a JSON object")
+    return data
+
+
+def _subject_or_fallback(value, fallback, role, company):
+    subject = _strip_placeholders(str(value or "").strip())[:500]
+    lowered = subject.lower()
+    if (
+        len(subject) < 5
+        or "\n" in subject
+        or re.search(r"\b(?:job offer|pleased to offer|congratulations|dear candidate)\b", lowered)
+        or not any(term and term.lower() in lowered for term in (role, company))
+    ):
+        return fallback
+    return subject
+
+
+def _normalize_gemma_draft(body, structured_draft, profile):
+    """Repair common Gemma formatting drift while keeping the canonical email facts."""
+    lines = _strip_placeholders(body).split("\n")
+    normalized = []
+    for line in lines:
+        value = line.strip()
+        if re.search(r"few reasons.*good fit", value, re.IGNORECASE):
+            value = "A few reasons I may be a good fit:"
+        elif re.match(r"^\s*[*\u2022]\s+", line):
+            value = re.sub(r"^\s*[*\u2022]\s+", "- ", line).strip()
+        normalized.append(value)
+    candidate = "\n".join(normalized).strip()
+    if _has_structure(candidate):
+        return candidate
+
+    skills = _split_items(profile.get("skills"))
+    safe_bullets = []
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", _strip_placeholders(body)) if part.strip()]
+    content_paragraphs = paragraphs[2:] if paragraphs and paragraphs[0].lower().startswith(("hi ", "dear ")) else paragraphs
+    for paragraph in content_paragraphs:
+        if re.match(r"^\s*best regards,?\s*$", paragraph, re.IGNORECASE):
+            continue
+        for line in paragraph.splitlines():
+            bullet_match = re.match(r"^\s*[-*\u2022]\s+(.+)$", line)
+            candidates = [bullet_match.group(1)] if bullet_match else re.split(r"(?<=[.!?])\s+", line)
+            for item in candidates:
+                bullet = _clean_line(item)
+                lowered = bullet.lower()
+                if not bullet or len(bullet) > 180 or re.search(r"\b(?:you|your|we|our)\b", lowered):
+                    continue
+                if any(skill.lower() in lowered for skill in skills) and bullet.lower() not in {value.lower() for value in safe_bullets}:
+                    safe_bullets.append(bullet.rstrip(" .") + ".")
+                if len(safe_bullets) == 3:
+                    break
+            if len(safe_bullets) == 3:
+                break
+        if len(safe_bullets) == 3:
+            break
+    if not safe_bullets:
+        return structured_draft["body"]
+
+    base_lines = structured_draft["body"].splitlines()
+    fit_index = next(index for index, line in enumerate(base_lines) if line.lower() == "a few reasons i may be a good fit:")
+    signoff_index = next(index for index, line in enumerate(base_lines) if line.lower().startswith("best regards"))
+    base_bullet_end = max(index for index, line in enumerate(base_lines) if line.startswith("- "))
+    greeting = base_lines[0]
+    opening = "\n".join(base_lines[1:fit_index]).strip()
+    closing = "\n".join(base_lines[base_bullet_end + 1:signoff_index]).strip()
+    signature = "\n".join(base_lines[signoff_index:]).strip()
+    fallback_bullets = _fit_bullets(profile)
+    bullets = safe_bullets + [bullet for bullet in fallback_bullets if bullet.lower() not in {item.lower() for item in safe_bullets}]
+    return (
+        f"{greeting}\n\n{opening}\n\nA few reasons I may be a good fit:\n"
+        + "\n".join(f"- {bullet}" for bullet in bullets[:3])
+        + f"\n\n{closing}\n\n{signature}"
+    )
+
+
+_GEMMA_EMAIL_SCHEMA = {
+    "type": "object",
+    "properties": {"subject": {"type": "string"}, "body": {"type": "string"}},
+    "required": ["subject", "body"],
+    "additionalProperties": False,
+}
+
+
+def _ollama_chat_url(base_url):
+    parsed = urlsplit(str(base_url or "").rstrip("/"))
+    path = parsed.path.rstrip("/")
+    if path.endswith("/v1"):
+        path = path[:-3]
+    return urlunsplit((parsed.scheme, parsed.netloc, f"{path}/api/chat", "", ""))
+
+
+def _gemma_input(target):
+    profile = target.get("sender_profile") or {}
+    data = {
+        key: target[key]
+        for key in (
+            "structured_draft", "company_name", "recipient_name", "target_role",
+            "verified_company_context_supplied_by_user", "job_url_supplied_by_user",
+            "requested_mode", "mode_guidance", "verified_job",
+        )
+        if key in target
+    }
+    data["sender_profile"] = {
+        key: profile[key]
+        for key in ("name", "location", "summary", "skills", "target_roles")
+        if profile.get(key)
+    }
+    return data
+
+
 class AIWriter:
     def __init__(self, profile=None):
         self.client = OpenAI(base_url=settings.ai_base_url, api_key=settings.ai_api_key)
         self.profile = profile
         self._local_llm_available = None
+        self._native_ollama_available = getattr(self.client, "_client", None) is not None
+
+    def _is_gemma_ollama(self):
+        return (
+            self._native_ollama_available
+            and settings.ai_provider.lower() == "ollama"
+            and "gemma" in settings.ai_model.lower()
+        )
+
+    def _complete(self, system_prompt, target):
+        if self._is_gemma_ollama():
+            base_url = settings.ai_base_url.rstrip("/")
+            gemma_target = _gemma_input(target)
+            job_rule = (
+                " Name the exact job title and include the official job URL exactly as supplied; do not call it active if active is false."
+                if "verified_job" in gemma_target else ""
+            )
+            prompt = (
+                "Edit the supplied structured draft into a natural outreach email written FROM the sender "
+                "TO the recipient. Never write a job offer or speak for the company. Use only facts in the "
+                "supplied draft and profile. Keep the draft's greeting, opening paragraph, exact line "
+                "'A few reasons I may be a good fit:', exactly three plain hyphen bullets, closing paragraph, "
+                "and sign-off. Do not add experience, metrics, company claims, placeholders, or urgency. "
+                "Do not claim an application was submitted. Keep the subject 4-8 words. "
+                f"Keep the body between 120 and 180 words.{job_rule} "
+                "Return only a JSON object with string keys subject and body; no fences.\n\n"
+                f"Input data (JSON):\n{json.dumps(gemma_target, ensure_ascii=False)}"
+            )
+            headers = {}
+            if settings.ai_api_key and settings.ai_api_key.lower() != "ollama":
+                headers["Authorization"] = f"Bearer {settings.ai_api_key}"
+            response = httpx.post(
+                _ollama_chat_url(base_url),
+                headers=headers,
+                json={
+                    "model": settings.ai_model,
+                    "stream": False,
+                    "format": _GEMMA_EMAIL_SCHEMA,
+                    "options": {"temperature": min(settings.ai_temperature, 0.3), "num_predict": 420},
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+                timeout=120.0,
+            )
+            response.raise_for_status()
+            return response.json().get("message", {}).get("content", "{}"), True
+
+        response = self.client.chat.completions.create(
+            model=settings.ai_model,
+            temperature=settings.ai_temperature,
+            max_tokens=700,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": json.dumps(target, ensure_ascii=False)},
+            ],
+        )
+        return response.choices[0].message.content or "{}", False
 
     def _check_local_llm(self) -> bool:
         """Check if local LLM (Ollama) is available."""
@@ -304,23 +488,18 @@ class AIWriter:
             "mode_guidance": MODE_GUIDANCE[mode],
         }
         try:
-            response = self.client.chat.completions.create(
-                model=settings.ai_model,
-                temperature=settings.ai_temperature,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": json.dumps(target, ensure_ascii=False)},
-                ],
+            raw, gemma_ollama = self._complete(SYSTEM_PROMPT, target)
+            data = _parse_ai_response(raw)
+            subject = _subject_or_fallback(
+                data.get("subject"), draft["subject"],
+                contact.role or "Relevant Opportunities", contact.company_name,
             )
-            raw = response.choices[0].message.content or "{}"
-            data = json.loads(raw)
-            subject = _strip_placeholders(str(data.get("subject", "")).strip())[:500] or draft["subject"]
             body = _strip_placeholders(str(data.get("body", "")).strip())
             if not _has_structure(body):
-                body = draft["body"]
+                body = _normalize_gemma_draft(body, draft, profile) if gemma_ollama else draft["body"]
             return {"subject": subject, "body": _finalize_body(body, profile)}
-        except Exception as e:
+        except Exception as exc:
+            logger.warning("AI draft generation failed with model %s; using structured fallback: %s", settings.ai_model, exc)
             # Fallback to template if AI fails
             return self._get_fallback_draft(contact, resume_filename, mode)
 
@@ -352,22 +531,18 @@ class AIWriter:
             "resume_filename": resume_filename,
         }
         try:
-            response = self.client.chat.completions.create(
-                model=settings.ai_model,
-                temperature=settings.ai_temperature,
-                response_format={"type": "json_object"},
-                messages=[
-                    {"role": "system", "content": JOB_SYSTEM_PROMPT},
-                    {"role": "user", "content": json.dumps(target, ensure_ascii=False)},
-                ],
+            raw, gemma_ollama = self._complete(JOB_SYSTEM_PROMPT, target)
+            data = _parse_ai_response(raw)
+            subject = _subject_or_fallback(
+                data.get("subject"), draft["subject"], job.title, job.company_name or contact.company_name,
             )
-            raw = response.choices[0].message.content or "{}"
-            data = json.loads(raw)
-            subject = _strip_placeholders(str(data.get("subject", "")).strip())[:500] or draft["subject"]
             body = _strip_placeholders(str(data.get("body", "")).strip())
             if not _has_structure(body):
+                body = _normalize_gemma_draft(body, draft, profile) if gemma_ollama else draft["body"]
+            if job.url and job.url not in body:
                 body = draft["body"]
             return {"subject": subject, "body": _finalize_body(body, profile)}
-        except Exception as e:
+        except Exception as exc:
+            logger.warning("AI job email generation failed with model %s; using structured fallback: %s", settings.ai_model, exc)
             # Fallback to template if AI fails
-            return self._get_fallback_draft(contact, resume_filename, "application")
+            return {"subject": draft["subject"], "body": _finalize_body(draft["body"], profile)}

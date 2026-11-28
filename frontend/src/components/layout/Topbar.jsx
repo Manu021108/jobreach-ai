@@ -157,49 +157,55 @@ export function Topbar({ onOpenMobile }) {
         </div>
 
         <div className="topbar-center">
-          <button type="button" className="command-trigger" onClick={() => setPaletteOpen(true)}>
+          <button
+            type="button"
+            className="command-trigger"
+            onClick={() => setPaletteOpen(true)}
+            aria-label="Search pages, companies, drafts, and campaigns"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Control+K Meta+K"
+          >
             <Search size={15} />
-            <span>Search or jump to...</span>
+            <span>Search pages, companies, drafts...</span>
             <kbd><Command size={11} /> K</kbd>
           </button>
         </div>
 
         <div className="topbar-right">
-          <IconButton label="Refresh data" icon={RefreshCw} className={busy ? "spin" : ""} onClick={refresh} />
-          <IconButton label={theme === "dark" ? "Use light theme" : "Use dark theme"} icon={theme === "dark" ? Sun : Moon} onClick={toggleTheme} />
-          <div className="notification-wrap" ref={notificationsRef}>
-            <IconButton label="Notifications" icon={Bell} onClick={openNotifications} aria-expanded={notificationsOpen} />
-            {jobUnreadCount || (alerts.length && !notificationsSeen) ? <span className="notification-dot" /> : null}
-            <AnimatePresence>
-              {notificationsOpen ? (
-                <motion.div
-                  className="notification-panel"
-                  initial={{ opacity: 0, y: 8, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6 }}
-                >
-                  <div className="notification-head">
-                    <strong>Workspace alerts</strong>
-                    <span>{jobUnreadCount ? `${jobUnreadCount} new job${jobUnreadCount === 1 ? "" : "s"}` : alerts.length ? `${alerts.length} item${alerts.length === 1 ? "" : "s"}` : "All clear"}</span>
-                  </div>
-                  {alerts.length ? alerts.map((alert) => {
-                    const Icon = alert.icon;
-                    return (
-                      <button
-                        type="button"
-                        className="notification-item"
-                        key={alert.id}
-                        onClick={() => {
-                          if (alert.notificationId) markJobNotificationRead(alert.notificationId).catch(() => {});
-                          setNotificationsOpen(false);
-                          navigate(alert.path);
-                        }}
-                      >
-                        <span className={`notification-icon tone-${alert.tone}`}><Icon size={15} /></span>
-                        <span><strong>{alert.title}</strong><small>{alert.description}</small></span>
-                      </button>
-                    );
-                  }) : (
+          <div className="topbar-utilities" role="group" aria-label="Workspace utilities">
+            <div className="notification-wrap" ref={notificationsRef}>
+              <IconButton label="Notifications" icon={Bell} onClick={openNotifications} aria-expanded={notificationsOpen} />
+              {jobUnreadCount || (alerts.length && !notificationsSeen) ? <span className="notification-dot" /> : null}
+              <AnimatePresence>
+                {notificationsOpen ? (
+                  <motion.div
+                    className="notification-panel"
+                    initial={{ opacity: 0, y: 8, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6 }}
+                  >
+                    <div className="notification-head">
+                      <strong>Workspace alerts</strong>
+                      <span>{jobUnreadCount ? `${jobUnreadCount} new job${jobUnreadCount === 1 ? "" : "s"}` : alerts.length ? `${alerts.length} item${alerts.length === 1 ? "" : "s"}` : "All clear"}</span>
+                    </div>
+                    {alerts.length ? alerts.map((alert) => {
+                      const Icon = alert.icon;
+                      return (
+                        <button
+                          type="button"
+                          className="notification-item"
+                          key={alert.id}
+                          onClick={() => {
+                            if (alert.notificationId) markJobNotificationRead(alert.notificationId).catch(() => {});
+                            setNotificationsOpen(false);
+                            navigate(alert.path);
+                          }}
+                        >
+                          <span className={`notification-icon tone-${alert.tone}`}><Icon size={15} /></span>
+                          <span><strong>{alert.title}</strong><small>{alert.description}</small></span>
+                        </button>
+                      );
+                    }) : (
                       <div className="notification-empty"><CheckCircle2 size={18} /><span>You're all caught up.</span></div>
                     )}
                     {jobUnreadCount ? (
@@ -208,15 +214,23 @@ export function Topbar({ onOpenMobile }) {
                       </div>
                     ) : null}
                   </motion.div>
-
-              ) : null}
-            </AnimatePresence>
+                ) : null}
+              </AnimatePresence>
+            </div>
+            <IconButton label={theme === "dark" ? "Use light theme" : "Use dark theme"} icon={theme === "dark" ? Sun : Moon} onClick={toggleTheme} />
+            <IconButton label="Refresh data" icon={RefreshCw} className={`utility-refresh ${busy ? "spin" : ""}`.trim()} onClick={refresh} />
           </div>
           <Link to="/companies?new=1" className="topbar-new">
             <Button icon={Plus} size="sm">New outreach</Button>
           </Link>
           <div className="profile-menu" ref={profileRef}>
-            <button type="button" className="profile-trigger" onClick={() => setProfileOpen((current) => !current)}>
+            <button
+              type="button"
+              className="profile-trigger"
+              onClick={() => setProfileOpen((current) => !current)}
+              aria-expanded={profileOpen}
+              aria-haspopup="menu"
+            >
               <span className="profile-avatar small">{initials(user?.name || user?.email)}</span>
               <span className="profile-trigger-copy">
                 <strong>{user?.name || "Account"}</strong>
@@ -228,16 +242,18 @@ export function Topbar({ onOpenMobile }) {
               {profileOpen ? (
                 <motion.div
                   className="profile-dropdown"
+                  role="menu"
+                  aria-label="Account menu"
                   initial={{ opacity: 0, y: 8, scale: 0.98 }}
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 6 }}
                 >
                   <div className="profile-dropdown-head">
                     <span className="profile-avatar">{initials(user?.name || user?.email)}</span>
-                    <div><strong>{user?.name}</strong><small>{user?.email}</small></div>
+                    <div><strong>{user?.name || "Your account"}</strong><small>{user?.email}</small></div>
                   </div>
-                  <button type="button" onClick={() => navigate("/settings")}><Settings size={15} /> Profile & settings</button>
-                  <button type="button" onClick={signOut}><LogOut size={15} /> Sign out</button>
+                  <button type="button" role="menuitem" onClick={() => navigate("/settings")}><Settings size={15} /> Profile & settings</button>
+                  <button type="button" role="menuitem" onClick={signOut}><LogOut size={15} /> Sign out</button>
                 </motion.div>
               ) : null}
             </AnimatePresence>
